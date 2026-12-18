@@ -1,0 +1,411 @@
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from "react";
+import { Verse, UserProfile, VersikState } from "@/types/versik";
+import { DEFAULT_PROFILE, DEFAULT_VERSES } from "@/data/defaultVerses";
+import {
+  loadLocalState,
+  saveLocalState,
+  calculateUpdatedStreak,
+} from "@/services/storage";
+
+export interface NewVerseInput {
+  reference: string;
+  text: string;
+  translation?: string;
+  category?: string;
+}
+
+export interface VersikContextValue {
+  verses: Verse[];
+  profile: UserProfile;
+  isInitialized: boolean;
+  syncStatus: "local" | "syncing" | "synced" | "error";
+  // Verse management
+  addVerse: (input: NewVerseInput) => Verse;
+  updateVerse: (id: string, updates: Partial<Verse>) => void;
+  deleteVerse: (id: string) => void;
+  getVerseById: (id: string) => Verse | undefined;
+  // Learning & practice results
+  recordPracticeResult: (
+    verseId: string,
+    isCorrect: boolean,
+    customXp?: number
+  ) => { heartsDecreased: boolean; xpEarned: number; newMasteryLevel: number };
+  // Hearts & XP & Streak
+  useHeart: () => boolean;
+  refillHearts: (amount?: number) => void;
+  addXp: (amount: number) => void;
+  touchStreak: () => void;
+  // Reset & CSV
+  resetToDefaults: () => void;
+  exportToCsv: () => string;
+  importFromCsv: (csvText: string) => { added: number; errors: string[] };
+}
+
+const VersikContext = createContext<VersikContextValue | undefined>(undefined);
+
+export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [state, setState] = useState<VersikState>(() => loadLocalState());
+  const [isInitialized, setIsInitialized] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<"local" | "syncing" | "synced" | "error">("local");
+
+  // Save changes to localStorage whenever state changes
+  useEffect(() => {
+    saveLocalState(state);
+    if (!isInitialized) {
+      setIsInitialized(true);
+    }
+  }, [state, isInitialized]);
+
+  // Touch streak when app loads or activity happens
+  const touchStreak = useCallback(() => {
+    setState((prev) => {
+      const { newStreak, todayStr } = calculateUpdatedStreak(
+        prev.profile.streak,
+        prev.profile.lastActiveDate
+      );
+      if (prev.profile.lastActiveDate === todayStr && prev.profile.streak === newStreak) {
+        return prev;
+      }
+      return {
+        ...prev,
+        profile: {
+          ...prev.profile,
+          streak: newStreak,
+          lastActiveDate: todayStr,
+          updatedAt: new Date().toISOString(),
+        },
+      };
+    });
+  }, []);
+
+  // Add a new verse
+  const addVerse = useCallback((input: NewVerseInput): Verse => {
+    const newVerse: Verse = {
+      id: `verse-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      reference: input.reference.trim(),
+      text: input.text.trim(),
+      translation: input.translation?.trim() || "ČEP",
+      category: input.category?.trim() || "Obecné",
+      masteryLevel: 1,
+      correctCount: 0,
+      mistakesCount: 0,
+      lastPracticedAt: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    setState((prev) => ({
+      ...prev,
+      verses: [newVerse, ...prev.verses],
+    }));
+
+    return newVerse;
+  }, []);
+
+  // Update existing verse
+  const updateVerse = useCallback((id: string, updates: Partial<Verse>) => {
+    setState((prev) => ({
+      ...prev,
+      verses: prev.verses.map((v) => (v.id === id ? { ...v, ...updates } : v)),
+    }));
+  }, []);
+
+  // Delete verse
+  const deleteVerse = useCallback((id: string) => {
+    setState((prev) => ({
+      ...prev,
+      verses: prev.verses.filter((v) => v.id !== id),
+    }));
+  }, []);
+
+  // Get single verse
+  const getVerseById = useCallback(
+    (id: string) => state.verses.find((v) => v.id === id),
+    [state.verses]
+  );
+
+  // Use 1 heart
+  const useHeart = useCallback((): boolean => {
+    let decreased = false;
+    setState((prev) => {
+      if (prev.profile.hearts <= 0) {
+        return prev;
+      }
+      decreased = true;
+      return {
+        ...prev,
+        profile: {
+          ...prev.profile,
+          hearts: Math.max(0, prev.profile.hearts - 1),
+          updatedAt: new Date().toISOString(),
+        },
+      };
+    });
+    return decreased;
+  }, []);
+
+  // Refill hearts (default to full = 5)
+  const refillHearts = useCallback((amount?: number) => {
+    setState((prev) => {
+      const targetHearts = amount !== undefined 
+        ? Math.min(prev.profile.maxHearts, prev.profile.hearts + amount)
+        : prev.profile.maxHearts;
+
+      return {
+        ...prev,
+        profile: {
+          ...prev.profile,
+          hearts: targetHearts,
+          lastHeartRefillAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      };
+    });
+  }, []);
+
+  // Add XP points
+  const addXp = useCallback((amount: number) => {
+    if (amount <= 0) return;
+    setState((prev) => ({
+      ...prev,
+      profile: {
+        ...prev.profile,
+        xp: prev.profile.xp + amount,
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+  }, []);
+
+  // Record practice outcome for a specific verse
+  const recordPracticeResult = useCallback(
+    (verseId: string, isCorrect: boolean, customXp?: number) => {
+      const nowIso = new Date().toISOString();
+      let heartsDecreased = false;
+      let calculatedXp = 0;
+      let targetMastery = 1;
+
+      setState((prev) => {
+        // Calculate streak update
+        const { newStreak, todayStr } = calculateUpdatedStreak(
+          prev.profile.streak,
+          prev.profile.lastActiveDate
+        );
+
+        // Calculate hearts and XP
+        let newHearts = prev.profile.hearts;
+        if (!isCorrect) {
+          if (newHearts > 0) {
+            newHearts -= 1;
+            heartsDecreased = true;
+          }
+        } else {
+          calculatedXp = customXp !== undefined ? customXp : 10;
+        }
+
+        const newXp = prev.profile.xp + calculatedXp;
+
+        // Update target verse
+        const updatedVerses = prev.verses.map((verse) => {
+          if (verse.id !== verseId) return verse;
+
+          const newCorrect = verse.correctCount + (isCorrect ? 1 : 0);
+          const newMistakes = verse.mistakesCount + (isCorrect ? 0 : 1);
+
+          // Mastery level algorithm:
+          // Level 1: 0-1 correct
+          // Level 2: 2-3 correct
+          // Level 3: 4-6 correct
+          // Level 4: 7-9 correct
+          // Level 5: 10+ correct
+          // When mistake occurs, mastery doesn't drop drastically, but caps progression
+          let mastery = verse.masteryLevel;
+          if (isCorrect) {
+            if (newCorrect >= 10) mastery = 5;
+            else if (newCorrect >= 7) mastery = Math.max(mastery, 4);
+            else if (newCorrect >= 4) mastery = Math.max(mastery, 3);
+            else if (newCorrect >= 2) mastery = Math.max(mastery, 2);
+            else mastery = Math.max(mastery, 1);
+          } else {
+            // Optional gentle degradation if mistakes pile up
+            if (newMistakes > newCorrect * 2 && mastery > 1) {
+              mastery = Math.max(1, mastery - 1);
+            }
+          }
+          targetMastery = mastery;
+
+          return {
+            ...verse,
+            masteryLevel: mastery,
+            correctCount: newCorrect,
+            mistakesCount: newMistakes,
+            lastPracticedAt: nowIso,
+          };
+        });
+
+        return {
+          ...prev,
+          profile: {
+            ...prev.profile,
+            hearts: newHearts,
+            xp: newXp,
+            streak: newStreak,
+            lastActiveDate: todayStr,
+            updatedAt: nowIso,
+          },
+          verses: updatedVerses,
+        };
+      });
+
+      return { heartsDecreased, xpEarned: calculatedXp, newMasteryLevel: targetMastery };
+    },
+    []
+  );
+
+  // Reset to initial factory defaults
+  const resetToDefaults = useCallback(() => {
+    const fresh: VersikState = {
+      profile: { ...DEFAULT_PROFILE, updatedAt: new Date().toISOString() },
+      verses: [...DEFAULT_VERSES],
+      version: 1,
+    };
+    setState(fresh);
+  }, []);
+
+  // Export to CSV with UTF-8 BOM for Czech diacritics
+  const exportToCsv = useCallback((): string => {
+    const BOM = "\uFEFF";
+    const header = "Reference;Text;Překlad;Kategorie;Úroveň;Správně;Chybně\n";
+    const rows = state.verses
+      .map((v) => {
+        // Escape quotes and semicolons in text
+        const safeRef = `"${v.reference.replace(/"/g, '""')}"`;
+        const safeText = `"${v.text.replace(/"/g, '""')}"`;
+        const safeTrans = `"${v.translation.replace(/"/g, '""')}"`;
+        const safeCat = `"${v.category.replace(/"/g, '""')}"`;
+        return `${safeRef};${safeText};${safeTrans};${safeCat};${v.masteryLevel};${v.correctCount};${v.mistakesCount}`;
+      })
+      .join("\n");
+
+    return BOM + header + rows;
+  }, [state.verses]);
+
+  // Import from CSV
+  const importFromCsv = useCallback((csvText: string): { added: number; errors: string[] } => {
+    const lines = csvText.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length === 0) {
+      return { added: 0, errors: ["Soubor je prázdný."] };
+    }
+
+    const errors: string[] = [];
+    const newVerses: Verse[] = [];
+
+    // Check if line 0 is a header
+    const startIndex = lines[0].toLowerCase().includes("reference") || lines[0].toLowerCase().includes("text") ? 1 : 0;
+
+    for (let i = startIndex; i < lines.length; i++) {
+      const line = lines[i];
+      // Split by semicolon (ignoring semicolons inside quotes)
+      const parts: string[] = [];
+      let current = "";
+      let inQuotes = false;
+
+      for (let c = 0; c < line.length; c++) {
+        const char = line[c];
+        if (char === '"') {
+          inQuotes = !inQuotes;
+        } else if (char === ";" && !inQuotes) {
+          parts.push(current.trim().replace(/^"|"$/g, "").replace(/""/g, '"'));
+          current = "";
+        } else {
+          current += char;
+        }
+      }
+      parts.push(current.trim().replace(/^"|"$/g, "").replace(/""/g, '"'));
+
+      if (parts.length < 2) {
+        errors.push(`Řádek ${i + 1}: Chybí povinná pole (odkaz a text).`);
+        continue;
+      }
+
+      const reference = parts[0]?.trim();
+      const text = parts[1]?.trim();
+      const translation = parts[2]?.trim() || "ČEP";
+      const category = parts[3]?.trim() || "Obecné";
+
+      if (!reference || !text) {
+        errors.push(`Řádek ${i + 1}: Prázdný odkaz nebo text verše.`);
+        continue;
+      }
+
+      newVerses.push({
+        id: `verse-csv-${Date.now()}-${i}-${Math.random().toString(36).substring(2, 6)}`,
+        reference,
+        text,
+        translation,
+        category,
+        masteryLevel: 1,
+        correctCount: 0,
+        mistakesCount: 0,
+        lastPracticedAt: null,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    if (newVerses.length > 0) {
+      setState((prev) => ({
+        ...prev,
+        verses: [...newVerses, ...prev.verses],
+      }));
+    }
+
+    return { added: newVerses.length, errors };
+  }, []);
+
+  const value = useMemo<VersikContextValue>(
+    () => ({
+      verses: state.verses,
+      profile: state.profile,
+      isInitialized,
+      syncStatus,
+      addVerse,
+      updateVerse,
+      deleteVerse,
+      getVerseById,
+      recordPracticeResult,
+      useHeart,
+      refillHearts,
+      addXp,
+      touchStreak,
+      resetToDefaults,
+      exportToCsv,
+      importFromCsv,
+    }),
+    [
+      state.verses,
+      state.profile,
+      isInitialized,
+      syncStatus,
+      addVerse,
+      updateVerse,
+      deleteVerse,
+      getVerseById,
+      recordPracticeResult,
+      useHeart,
+      refillHearts,
+      addXp,
+      touchStreak,
+      resetToDefaults,
+      exportToCsv,
+      importFromCsv,
+    ]
+  );
+
+  return <VersikContext.Provider value={value}>{children}</VersikContext.Provider>;
+};
+
+export function useVersik(): VersikContextValue {
+  const context = useContext(VersikContext);
+  if (!context) {
+    throw new Error("useVersik musí být použit uvnitř <VersikProvider>");
+  }
+  return context;
+}
