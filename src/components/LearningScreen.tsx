@@ -17,7 +17,8 @@ import {
   Bookmark,
   Layers,
   HelpCircle,
-  RefreshCw
+  RefreshCw,
+  ListOrdered
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -38,11 +39,17 @@ interface MissingWordOption {
   word: string;
 }
 
+interface QuizOption {
+  id: string;
+  reference: string;
+  isCorrect: boolean;
+}
+
 export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) => void }) {
   const { verses, profile, recordPracticeResult, refillHearts } = useVersik();
 
-  // Mode selection: "order" (Skládání slov) | "blanks" (Doplňování chybějících slov)
-  const [gameMode, setGameMode] = useState<"order" | "blanks">("order");
+  // Mode selection: "order" (Skládání slov) | "blanks" (Doplňování chybějících slov) | "quiz" (Kvíz biblických odkazů)
+  const [gameMode, setGameMode] = useState<"order" | "blanks" | "quiz">("order");
 
   // Active verse being practiced
   const [currentVerseIndex, setCurrentVerseIndex] = useState(0);
@@ -63,6 +70,10 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
   const [userAnswers, setUserAnswers] = useState<Record<number, string>>({}); // blankIndex -> chosen word
   const [activeBlankIndex, setActiveBlankIndex] = useState<number | null>(null);
 
+  // --- Mode 3: Kvíz biblických odkazů state ---
+  const [quizOptions, setQuizOptions] = useState<QuizOption[]>([]);
+  const [selectedQuizReference, setSelectedQuizReference] = useState<string | null>(null);
+
   // Common evaluation state
   const [isEvaluated, setIsEvaluated] = useState(false);
   const [isCorrectResult, setIsCorrectResult] = useState(false);
@@ -75,16 +86,15 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
   const hasNoHearts = profile.hearts <= 0;
 
   // Prepare puzzle based on current game mode
-  const preparePuzzle = (verse: Verse, mode: "order" | "blanks") => {
+  const preparePuzzle = (verse: Verse, mode: "order" | "blanks" | "quiz") => {
     if (!verse || !verse.text) return;
 
     setIsEvaluated(false);
     setIsCorrectResult(false);
     setErrorMessage("");
 
-    const rawTokens = verse.text.replace(/[„“”«»]/g, "").trim().split(/\s+/);
-
     if (mode === "order") {
+      const rawTokens = verse.text.replace(/[„“”«»]/g, "").trim().split(/\s+/);
       const items: WordItem[] = rawTokens.map((word, idx) => ({
         id: `w-${idx}-${Math.random().toString(36).substring(2, 6)}`,
         word
@@ -92,7 +102,8 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       const shuffled = [...items].sort(() => Math.random() - 0.5);
       setShuffledWords(shuffled);
       setSelectedWords([]);
-    } else {
+    } else if (mode === "blanks") {
+      const rawTokens = verse.text.replace(/[„“”«»]/g, "").trim().split(/\s+/);
       const totalWords = rawTokens.length;
       let blanksCount = Math.floor(totalWords * 0.35);
       if (blanksCount < 1) blanksCount = 1;
@@ -161,10 +172,45 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
       const shuffledOptions = [...optionsList].sort(() => Math.random() - 0.5);
       setMissingOptions(shuffledOptions);
+    } else if (mode === "quiz") {
+      // 1. Zobraz text aktuálního biblického verše bez jeho reference.
+      // 2. Nabídni čtyři různé biblické odkazy jako odpovědi.
+      // 3. Pouze jedna možnost musí odpovídat skutečné referenci z knihovny.
+      // 4. Ostatní možnosti vybírej z jiných dostupných veršů v knihovně.
+      // 5. Zabraň duplicitním možnostem.
+      // 6. Pokud knihovna obsahuje méně než čtyři vhodné verše, bezpečně ošetři nedostatek možností.
+      setSelectedQuizReference(null);
+
+      const correctRef = verse.reference;
+      const otherVerses = availableVerses.filter(v => v.id !== verse.id);
+      
+      // Shuffle other verses and pick up to 3 distinct references
+      const shuffledOthers = [...otherVerses].sort(() => Math.random() - 0.5);
+      const uniqueOtherRefs: string[] = [];
+      for (const ov of shuffledOthers) {
+        if (ov.reference !== correctRef && !uniqueOtherRefs.includes(ov.reference)) {
+          uniqueOtherRefs.push(ov.reference);
+        }
+        if (uniqueOtherRefs.length >= 3) break;
+      }
+
+      // Build options array (correctRef + uniqueOtherRefs)
+      const optionsArray: QuizOption[] = [
+        { id: `opt-correct-${Math.random()}`, reference: correctRef, isCorrect: true },
+        ...uniqueOtherRefs.map((ref, i) => ({
+          id: `opt-other-${i}-${Math.random()}`,
+          reference: ref,
+          isCorrect: false
+        }))
+      ];
+
+      // Shuffle final options
+      const shuffledQuizOpts = optionsArray.sort(() => Math.random() - 0.5);
+      setQuizOptions(shuffledQuizOpts);
     }
   };
 
-  const handleStartSession = (mode?: "order" | "blanks") => {
+  const handleStartSession = (mode?: "order" | "blanks" | "quiz") => {
     if (availableVerses.length === 0) return;
     if (profile.hearts <= 0) return;
     const chosenMode = mode || gameMode;
@@ -219,7 +265,13 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     setActiveBlankIndex(blankIndex);
   };
 
-  // Check answer for both modes
+  // Mode 3 handlers
+  const handleSelectQuizReference = (ref: string) => {
+    if (isEvaluated || profile.hearts <= 0) return;
+    setSelectedQuizReference(ref);
+  };
+
+  // Check answer for all modes
   const handleCheckAnswer = () => {
     if (!currentVerse || isEvaluated || profile.hearts <= 0) return;
 
@@ -234,7 +286,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       const userSentence = selectedWords.map(w => w.word).join(" ");
       const originalClean = currentVerse.text.replace(/[„“”«»]/g, "").trim();
       correct = userSentence.trim() === originalClean;
-    } else {
+    } else if (gameMode === "blanks") {
       const totalBlanks = blankTokens.filter(t => t.isBlank).length;
       const filledCount = Object.keys(userAnswers).length;
       if (filledCount < totalBlanks) {
@@ -253,6 +305,13 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
         }
       });
       correct = allCorrect;
+    } else if (gameMode === "quiz") {
+      if (!selectedQuizReference) {
+        setErrorMessage("Vyberte prosím jednu z možností odkazu.");
+        return;
+      }
+      setErrorMessage("");
+      correct = selectedQuizReference === currentVerse.reference;
     }
 
     setIsEvaluated(true);
@@ -351,7 +410,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
           )}
 
           {availableVerses.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4">
               <button
                 disabled={hasNoHearts}
                 onClick={() => handleStartSession("order")}
@@ -365,7 +424,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                   <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-3 ${hasNoHearts ? "bg-slate-300 text-slate-500" : "bg-emerald-400/40 text-white"}`}>
                     <Sparkles className="w-6 h-6" />
                   </div>
-                  <h3 className="text-lg font-black mb-1">Skládání slov</h3>
+                  <h3 className="text-base font-black mb-1">Skládání slov</h3>
                   <p className={`text-xs font-medium ${hasNoHearts ? "text-slate-500" : "text-emerald-100"}`}>
                     Skládej přeházená slova verše ve správném pořadí.
                   </p>
@@ -388,12 +447,37 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                   <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-3 ${hasNoHearts ? "bg-slate-300 text-slate-500" : "bg-blue-400/40 text-white"}`}>
                     <Layers className="w-6 h-6" />
                   </div>
-                  <h3 className="text-lg font-black mb-1">Doplňování slov</h3>
+                  <h3 className="text-base font-black mb-1">Doplňování slov</h3>
                   <p className={`text-xs font-medium ${hasNoHearts ? "text-slate-500" : "text-blue-100"}`}>
                     Doplňuj chybějící slova do úplného textu verše.
                   </p>
                 </div>
                 <div className={`mt-4 text-xs font-bold px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit ${hasNoHearts ? "bg-slate-300 text-slate-600" : "bg-blue-600 text-white"}`}>
+                  Spustit <ArrowRight className="w-3.5 h-3.5" />
+                </div>
+              </button>
+
+              <button
+                disabled={hasNoHearts || availableVerses.length < 4}
+                onClick={() => handleStartSession("quiz")}
+                className={`p-6 rounded-2xl text-left flex flex-col justify-between group transition ${
+                  hasNoHearts || availableVerses.length < 4
+                    ? "bg-slate-200 text-slate-400 cursor-not-allowed shadow-none" 
+                    : "bg-purple-600 hover:bg-purple-700 text-white shadow-[0_4px_0_0_#581c87] transform active:translate-y-1"
+                }`}
+              >
+                <div>
+                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-3 ${hasNoHearts || availableVerses.length < 4 ? "bg-slate-300 text-slate-500" : "bg-purple-500/50 text-white"}`}>
+                    <ListOrdered className="w-6 h-6" />
+                  </div>
+                  <h3 className="text-base font-black mb-1">Kvíz odkazů</h3>
+                  <p className={`text-xs font-medium ${hasNoHearts || availableVerses.length < 4 ? "text-slate-500" : "text-purple-100"}`}>
+                    {availableVerses.length < 4 
+                      ? "Pro kvíz je potřeba alespoň 4 verše v knihovně." 
+                      : "Uhodni správný biblický odkaz k danému verši."}
+                  </p>
+                </div>
+                <div className={`mt-4 text-xs font-bold px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit ${hasNoHearts || availableVerses.length < 4 ? "bg-slate-300 text-slate-600" : "bg-purple-800 text-white"}`}>
                   Spustit <ArrowRight className="w-3.5 h-3.5" />
                 </div>
               </button>
@@ -416,6 +500,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
   // If session is finished
   if (sessionFinished) {
+    const modeTitle = gameMode === "order" ? "Skládání slov" : gameMode === "blanks" ? "Doplňování slov" : "Kvíz biblických odkazů";
     return (
       <div className="space-y-8 pb-20 md:pb-8 max-w-2xl mx-auto">
         <div className="bg-white p-8 sm:p-12 rounded-3xl border border-slate-100 shadow-sm text-center space-y-6">
@@ -428,7 +513,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
               Procvičování dokončeno!
             </span>
             <h2 className="text-3xl font-black text-slate-800">Skvělá práce!</h2>
-            <p className="text-slate-500">Úspěšně jsi dokončil lekci v režimu {gameMode === "order" ? "Skládání slov" : "Doplňování slov"}.</p>
+            <p className="text-slate-500">Úspěšně jsi dokončil lekci v režimu {modeTitle}.</p>
           </div>
 
           <div className="grid grid-cols-2 gap-4 max-w-sm mx-auto py-4">
@@ -466,6 +551,8 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     );
   }
 
+  const modeBadgeText = gameMode === "order" ? "Skládání slov" : gameMode === "blanks" ? "Doplňování slov" : "Kvíz biblických odkazů";
+
   return (
     <div className="space-y-6 pb-20 md:pb-8 max-w-3xl mx-auto">
       {/* Top Header / Progress in session */}
@@ -479,7 +566,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
           </button>
           <div className="flex items-center gap-2">
             <span className="text-xs font-black bg-slate-100 text-slate-700 px-2.5 py-1 rounded-lg">
-              {gameMode === "order" ? "Skládání slov" : "Doplňování slov"}
+              {modeBadgeText}
             </span>
             <span className="text-sm font-bold text-slate-600">
               Verš {currentVerseIndex + 1} z {availableVerses.length}
@@ -497,20 +584,29 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
         </div>
       </div>
 
-      {/* Main Puzzle / Blanks Card */}
+      {/* Main Puzzle / Blanks / Quiz Card */}
       {currentVerse && (
         <div className="bg-white p-6 sm:p-8 rounded-3xl border border-slate-100 shadow-sm space-y-6">
           <div className="space-y-2 text-center">
-            <span className="bg-emerald-50 text-emerald-700 font-black px-3 py-1 rounded-full text-xs border border-emerald-200 inline-block">
-              {currentVerse.reference} ({currentVerse.translation})
-            </span>
+            {gameMode !== "quiz" && (
+              <span className="bg-emerald-50 text-emerald-700 font-black px-3 py-1 rounded-full text-xs border border-emerald-200 inline-block">
+                {currentVerse.reference} ({currentVerse.translation})
+              </span>
+            )}
+            {gameMode === "quiz" && (
+              <span className="bg-purple-50 text-purple-700 font-black px-3 py-1 rounded-full text-xs border border-purple-200 inline-block">
+                Kvíz odkazů ({currentVerse.translation})
+              </span>
+            )}
             <h2 className="text-xl sm:text-2xl font-black text-slate-800">
-              {gameMode === "order" ? "Slož verš ve správném pořadí" : "Doplň chybějící slova do verše"}
+              {gameMode === "order" && "Slož verš ve správném pořadí"}
+              {gameMode === "blanks" && "Doplň chybějící slova do verše"}
+              {gameMode === "quiz" && "Kterému verši patří tento odkaz?"}
             </h2>
             <p className="text-xs text-slate-400">
-              {gameMode === "order" 
-                ? "Kliknutím na slova v dolní části je přesuneš do věty." 
-                : "Klikni na prázdné místo a zvol správné slovo z nabídky."}
+              {gameMode === "order" && "Kliknutím na slova v dolní části je přesuneš do věty."}
+              {gameMode === "blanks" && "Klikni na prázdné místo a zvol správné slovo z nabídky."}
+              {gameMode === "quiz" && "Přečti si verš níže a vyber správný biblický odkaz z možností."}
             </p>
           </div>
 
@@ -636,6 +732,63 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
             </div>
           )}
 
+          {/* GAME MODE 3: Kvíz biblických odkazů */}
+          {gameMode === "quiz" && (
+            <div className="space-y-6">
+              {/* Verse text without reference */}
+              <div className="p-6 sm:p-8 bg-purple-50/50 border border-purple-100 rounded-3xl text-center space-y-3">
+                <span className="text-xs font-bold text-purple-600 uppercase tracking-wider">Biblický verš</span>
+                <p className="text-xl sm:text-2xl font-bold text-slate-800 leading-relaxed font-serif">
+                  „{currentVerse.text}“
+                </p>
+              </div>
+
+              {/* Four reference options as clear colored buttons */}
+              <div className="space-y-3">
+                <div className="text-xs font-bold text-slate-400 uppercase">
+                  Vyber správný biblický odkaz:
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {quizOptions.map((opt) => {
+                    const isSelected = selectedQuizReference === opt.reference;
+                    
+                    let btnStyle = "bg-white hover:bg-purple-50 text-slate-700 border-2 border-slate-200 shadow-[0_3px_0_0_#cbd5e1]";
+                    if (isSelected && !isEvaluated) {
+                      btnStyle = "bg-purple-100 text-purple-900 border-2 border-purple-500 shadow-[0_3px_0_0_#a855f7] ring-2 ring-purple-400";
+                    }
+
+                    if (isEvaluated) {
+                      if (opt.isCorrect) {
+                        btnStyle = "bg-emerald-100 text-emerald-900 border-2 border-emerald-500 font-black";
+                      } else if (isSelected && !opt.isCorrect) {
+                        btnStyle = "bg-rose-100 text-rose-900 border-2 border-rose-500 font-black";
+                      } else {
+                        btnStyle = "bg-slate-100 text-slate-400 border-2 border-slate-200 opacity-60";
+                      }
+                    }
+
+                    return (
+                      <button
+                        key={opt.id}
+                        disabled={isEvaluated || hasNoHearts}
+                        onClick={() => handleSelectQuizReference(opt.reference)}
+                        className={`p-4 rounded-2xl text-center font-bold text-base transition flex items-center justify-center gap-2 ${btnStyle}`}
+                      >
+                        <span>{opt.reference}</span>
+                        {isEvaluated && opt.isCorrect && (
+                          <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                        )}
+                        {isEvaluated && isSelected && !opt.isCorrect && (
+                          <X className="w-5 h-5 text-rose-600 shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Evaluation Result Banner */}
           {isEvaluated && (
             <div className={`p-5 rounded-2xl border flex flex-col sm:flex-row items-center justify-between gap-4 animate-in fade-in zoom-in duration-200 ${
@@ -653,11 +806,10 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                   <h4 className="font-black text-base">
                     {isCorrectResult ? "Správně! Výborná práce!" : "Chyba! Zkus to příště lépe."}
                   </h4>
-                  {!isCorrectResult && (
-                    <p className="text-xs opacity-80 mt-0.5">
-                      Správné znění: „{currentVerse.text}“
-                    </p>
-                  )}
+                  <p className="text-xs opacity-90 mt-0.5">
+                    Správná reference: <span className="font-bold underline">{currentVerse.reference}</span>
+                    {gameMode !== "quiz" && ` („${currentVerse.text}“)`}
+                  </p>
                 </div>
               </div>
 
@@ -686,9 +838,19 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
               </button>
               <button
                 onClick={handleCheckAnswer}
-                disabled={isEvaluated || hasNoHearts || (gameMode === "order" ? selectedWords.length === 0 : Object.keys(userAnswers).length === 0)}
+                disabled={
+                  isEvaluated || 
+                  hasNoHearts || 
+                  (gameMode === "order" && selectedWords.length === 0) ||
+                  (gameMode === "blanks" && Object.keys(userAnswers).length === 0) ||
+                  (gameMode === "quiz" && !selectedQuizReference)
+                }
                 className={`font-black px-8 py-3.5 rounded-2xl text-white text-sm transition flex items-center gap-2 ${
-                  (!isEvaluated && !hasNoHearts && (gameMode === "order" ? selectedWords.length > 0 : Object.keys(userAnswers).length > 0))
+                  (!isEvaluated && !hasNoHearts && (
+                    (gameMode === "order" && selectedWords.length > 0) ||
+                    (gameMode === "blanks" && Object.keys(userAnswers).length > 0) ||
+                    (gameMode === "quiz" && selectedQuizReference !== null)
+                  ))
                     ? "bg-[#58CC02] hover:bg-[#46a302] shadow-[0_4px_0_0_#388E3C] transform active:translate-y-1"
                     : "bg-slate-200 text-slate-400 cursor-not-allowed"
                 }`}
