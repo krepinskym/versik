@@ -131,11 +131,12 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return prev;
       }
       decreased = true;
+      const nextHearts = Math.max(0, prev.profile.hearts - 1);
       return {
         ...prev,
         profile: {
           ...prev.profile,
-          hearts: Math.max(0, prev.profile.hearts - 1),
+          hearts: nextHearts,
           updatedAt: new Date().toISOString(),
         },
       };

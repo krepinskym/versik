@@ -16,7 +16,8 @@ import {
   Check,
   Bookmark,
   Layers,
-  HelpCircle
+  HelpCircle,
+  RefreshCw
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -38,7 +39,7 @@ interface MissingWordOption {
 }
 
 export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) => void }) {
-  const { verses, profile, recordPracticeResult, useHeart } = useVersik();
+  const { verses, profile, recordPracticeResult, refillHearts } = useVersik();
 
   // Mode selection: "order" (Skládání slov) | "blanks" (Doplňování chybějících slov)
   const [gameMode, setGameMode] = useState<"order" | "blanks">("order");
@@ -70,6 +71,9 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
   const availableVerses = verses;
   const currentVerse = availableVerses[currentVerseIndex] || null;
 
+  // Check if hearts are depleted
+  const hasNoHearts = profile.hearts <= 0;
+
   // Prepare puzzle based on current game mode
   const preparePuzzle = (verse: Verse, mode: "order" | "blanks") => {
     if (!verse || !verse.text) return;
@@ -89,19 +93,15 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       setShuffledWords(shuffled);
       setSelectedWords([]);
     } else {
-      // Blanks mode
-      // Determine how many words to blank out (difficulty adjustment: ~30-40% of words, min 1, max 6)
       const totalWords = rawTokens.length;
       let blanksCount = Math.floor(totalWords * 0.35);
       if (blanksCount < 1) blanksCount = 1;
       if (blanksCount > 6) blanksCount = 6;
       if (blanksCount >= totalWords) blanksCount = Math.max(1, totalWords - 1);
 
-      // Pick random indices to blank out
       const indicesSet = new Set<number>();
       while (indicesSet.size < blanksCount && indicesSet.size < totalWords) {
         const randIdx = Math.floor(Math.random() * totalWords);
-        // Avoid blanking very short punctuation-only or tiny words if possible, but any word is fine
         indicesSet.add(randIdx);
       }
 
@@ -133,13 +133,11 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       setUserAnswers({});
       setActiveBlankIndex(null);
 
-      // Generate options: correct words + distractors (other words from verse or common words)
       const optionsList: MissingWordOption[] = correctWordsForBlanks.map((item, i) => ({
         id: `opt-corr-${i}-${Math.random().toString(36).substring(2, 5)}`,
         word: item.word
       }));
 
-      // Add distractors from other words in the verse that are not blanked
       const nonBlankWords = rawTokens.filter((_, idx) => !indicesSet.has(idx));
       const distractorCount = Math.min(4, nonBlankWords.length);
       for (let i = 0; i < distractorCount; i++) {
@@ -150,7 +148,6 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
         });
       }
 
-      // If we still need more options, add some standard biblical/common distractors
       const extraPool = ["Hospodin", "Ježíš", "Bůh", "láska", "srdce", "duch", "slovo", "světlo", "víra"];
       while (optionsList.length < blanksCount + 3) {
         const randExtra = extraPool[Math.floor(Math.random() * extraPool.length)];
@@ -162,7 +159,6 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
         }
       }
 
-      // Shuffle options
       const shuffledOptions = [...optionsList].sort(() => Math.random() - 0.5);
       setMissingOptions(shuffledOptions);
     }
@@ -170,6 +166,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
   const handleStartSession = (mode?: "order" | "blanks") => {
     if (availableVerses.length === 0) return;
+    if (profile.hearts <= 0) return;
     const chosenMode = mode || gameMode;
     setGameMode(chosenMode);
     setCurrentVerseIndex(0);
@@ -182,25 +179,24 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
   // Mode 1 handlers
   const handleSelectWord = (item: WordItem) => {
-    if (isEvaluated) return;
+    if (isEvaluated || profile.hearts <= 0) return;
     setShuffledWords(prev => prev.filter(w => w.id !== item.id));
     setSelectedWords(prev => [...prev, item]);
   };
 
   const handleDeselectWord = (item: WordItem) => {
-    if (isEvaluated) return;
+    if (isEvaluated || profile.hearts <= 0) return;
     setSelectedWords(prev => prev.filter(w => w.id !== item.id));
     setShuffledWords(prev => [...prev, item]);
   };
 
-  // Mode 2 handlers: user clicks an option to fill active blank
+  // Mode 2 handlers
   const handleChooseOption = (word: string) => {
-    if (isEvaluated || activeBlankIndex === null) return;
+    if (isEvaluated || activeBlankIndex === null || profile.hearts <= 0) return;
     setUserAnswers(prev => ({
       ...prev,
       [activeBlankIndex]: word
     }));
-    // Find next unfilled blank automatically
     const totalBlanks = blankTokens.filter(t => t.isBlank).length;
     let nextUnfilled: number | null = null;
     for (let i = 0; i < totalBlanks; i++) {
@@ -214,7 +210,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
   };
 
   const handleClearBlank = (blankIndex: number) => {
-    if (isEvaluated) return;
+    if (isEvaluated || profile.hearts <= 0) return;
     setUserAnswers(prev => {
       const copy = { ...prev };
       delete copy[blankIndex];
@@ -225,7 +221,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
   // Check answer for both modes
   const handleCheckAnswer = () => {
-    if (!currentVerse) return;
+    if (!currentVerse || isEvaluated || profile.hearts <= 0) return;
 
     let correct = false;
 
@@ -239,7 +235,6 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       const originalClean = currentVerse.text.replace(/[„“”«»]/g, "").trim();
       correct = userSentence.trim() === originalClean;
     } else {
-      // Blanks mode check
       const totalBlanks = blankTokens.filter(t => t.isBlank).length;
       const filledCount = Object.keys(userAnswers).length;
       if (filledCount < totalBlanks) {
@@ -248,7 +243,6 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       }
       setErrorMessage("");
 
-      // Verify each blank
       let allCorrect = true;
       blankTokens.forEach(token => {
         if (token.isBlank && token.blankIndex !== undefined) {
@@ -272,6 +266,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
   };
 
   const handleNextVerse = () => {
+    if (profile.hearts <= 0) return;
     const nextIdx = currentVerseIndex + 1;
     if (nextIdx < availableVerses.length) {
       setCurrentVerseIndex(nextIdx);
@@ -280,6 +275,44 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       setSessionFinished(true);
     }
   };
+
+  // If hearts are depleted while in session, show the "Došla ti srdíčka!" screen
+  if (sessionStarted && hasNoHearts && !sessionFinished) {
+    return (
+      <div className="space-y-8 pb-20 md:pb-8 max-w-2xl mx-auto">
+        <div className="bg-white p-8 sm:p-12 rounded-3xl border border-rose-100 shadow-sm text-center space-y-6">
+          <div className="w-20 h-20 bg-rose-50 text-rose-500 rounded-3xl mx-auto flex items-center justify-center border-2 border-rose-200 shadow-inner animate-pulse">
+            <Heart className="w-10 h-10 fill-rose-500" />
+          </div>
+
+          <div className="space-y-3">
+            <span className="bg-rose-100 text-rose-800 font-bold px-3 py-1 rounded-full text-xs uppercase tracking-wider inline-block">
+              Vyčerpána všechna srdíčka
+            </span>
+            <h2 className="text-3xl font-black text-slate-800">Došla ti srdíčka!</h2>
+            <p className="text-slate-500 max-w-md mx-auto text-sm">
+              Pro pokračování v procvičování musíš nejprve doplnit svá srdíčka. Srdíčka se ti automaticky plní nebo je můžeš doplnit hned teď.
+            </p>
+          </div>
+
+          <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
+            <button
+              onClick={() => refillHearts(5)}
+              className="w-full sm:w-auto bg-[#58CC02] hover:bg-[#46a302] text-white font-black px-8 py-3.5 rounded-2xl shadow-[0_4px_0_0_#388E3C] transform active:translate-y-1 transition text-sm flex items-center justify-center gap-2"
+            >
+              <Heart className="w-4 h-4 fill-white" /> Doplnit srdíčka
+            </button>
+            <button
+              onClick={() => setSessionStarted(false)}
+              className="w-full sm:w-auto bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-6 py-3.5 rounded-2xl text-sm transition"
+            >
+              Ukončit lekci
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // If session hasn't started
   if (!sessionStarted) {
@@ -302,40 +335,65 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
             </p>
           </div>
 
+          {hasNoHearts && (
+            <div className="bg-rose-50 border border-rose-200 text-rose-800 p-4 rounded-2xl text-sm flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2 font-bold text-left">
+                <Heart className="w-5 h-5 fill-rose-500 text-rose-500 shrink-0" />
+                <span>Nemáš žádná srdíčka. Pro spuštění lekce je doplň.</span>
+              </div>
+              <button
+                onClick={() => refillHearts(5)}
+                className="bg-rose-500 hover:bg-rose-600 text-white font-bold px-4 py-2 rounded-xl text-xs shrink-0"
+              >
+                Doplnit
+              </button>
+            </div>
+          )}
+
           {availableVerses.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4">
               <button
+                disabled={hasNoHearts}
                 onClick={() => handleStartSession("order")}
-                className="bg-emerald-500 hover:bg-emerald-600 text-white p-6 rounded-2xl shadow-[0_4px_0_0_#047857] transform active:translate-y-1 transition text-left flex flex-col justify-between group"
+                className={`p-6 rounded-2xl text-left flex flex-col justify-between group transition ${
+                  hasNoHearts 
+                    ? "bg-slate-200 text-slate-400 cursor-not-allowed shadow-none" 
+                    : "bg-emerald-500 hover:bg-emerald-600 text-white shadow-[0_4px_0_0_#047857] transform active:translate-y-1"
+                }`}
               >
                 <div>
-                  <div className="w-10 h-10 rounded-xl bg-emerald-400/40 flex items-center justify-center mb-3">
-                    <Sparkles className="w-6 h-6 text-white" />
+                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-3 ${hasNoHearts ? "bg-slate-300 text-slate-500" : "bg-emerald-400/40 text-white"}`}>
+                    <Sparkles className="w-6 h-6" />
                   </div>
                   <h3 className="text-lg font-black mb-1">Skládání slov</h3>
-                  <p className="text-xs text-emerald-100 font-medium">
+                  <p className={`text-xs font-medium ${hasNoHearts ? "text-slate-500" : "text-emerald-100"}`}>
                     Skládej přeházená slova verše ve správném pořadí.
                   </p>
                 </div>
-                <div className="mt-4 text-xs font-bold bg-emerald-600 px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit">
+                <div className={`mt-4 text-xs font-bold px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit ${hasNoHearts ? "bg-slate-300 text-slate-600" : "bg-emerald-600 text-white"}`}>
                   Spustit <ArrowRight className="w-3.5 h-3.5" />
                 </div>
               </button>
 
               <button
+                disabled={hasNoHearts}
                 onClick={() => handleStartSession("blanks")}
-                className="bg-blue-500 hover:bg-blue-600 text-white p-6 rounded-2xl shadow-[0_4px_0_0_#1d4ed8] transform active:translate-y-1 transition text-left flex flex-col justify-between group"
+                className={`p-6 rounded-2xl text-left flex flex-col justify-between group transition ${
+                  hasNoHearts 
+                    ? "bg-slate-200 text-slate-400 cursor-not-allowed shadow-none" 
+                    : "bg-blue-500 hover:bg-blue-600 text-white shadow-[0_4px_0_0_#1d4ed8] transform active:translate-y-1"
+                }`}
               >
                 <div>
-                  <div className="w-10 h-10 rounded-xl bg-blue-400/40 flex items-center justify-center mb-3">
-                    <Layers className="w-6 h-6 text-white" />
+                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-3 ${hasNoHearts ? "bg-slate-300 text-slate-500" : "bg-blue-400/40 text-white"}`}>
+                    <Layers className="w-6 h-6" />
                   </div>
                   <h3 className="text-lg font-black mb-1">Doplňování slov</h3>
-                  <p className="text-xs text-blue-100 font-medium">
+                  <p className={`text-xs font-medium ${hasNoHearts ? "text-slate-500" : "text-blue-100"}`}>
                     Doplňuj chybějící slova do úplného textu verše.
                   </p>
                 </div>
-                <div className="mt-4 text-xs font-bold bg-blue-600 px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit">
+                <div className={`mt-4 text-xs font-bold px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit ${hasNoHearts ? "bg-slate-300 text-slate-600" : "bg-blue-600 text-white"}`}>
                   Spustit <ArrowRight className="w-3.5 h-3.5" />
                 </div>
               </button>
@@ -471,7 +529,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                   selectedWords.map((item) => (
                     <button
                       key={item.id}
-                      disabled={isEvaluated}
+                      disabled={isEvaluated || hasNoHearts}
                       onClick={() => handleDeselectWord(item)}
                       className="bg-white hover:bg-slate-100 text-slate-800 font-bold px-4 py-2.5 rounded-xl border-2 border-slate-200 shadow-[0_2px_0_0_#cbd5e1] transform active:translate-y-0.5 transition text-sm flex items-center gap-1.5"
                     >
@@ -490,7 +548,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                 {shuffledWords.map((item) => (
                   <button
                     key={item.id}
-                    disabled={isEvaluated}
+                    disabled={isEvaluated || hasNoHearts}
                     onClick={() => handleSelectWord(item)}
                     className="bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300 text-slate-700 font-bold px-4 py-2.5 rounded-xl border-2 border-slate-200 shadow-[0_2px_0_0_#cbd5e1] transform active:translate-y-0.5 transition text-sm"
                   >
@@ -523,7 +581,6 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                     blankStyle += " ring-2 ring-blue-500 border-blue-400";
                   }
 
-                  // If evaluated, show correctness
                   if (isEvaluated) {
                     const isTokenCorrect = chosenWord?.trim().toLowerCase() === token.originalWord.toLowerCase();
                     blankStyle = isTokenCorrect 
@@ -534,7 +591,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                   return (
                     <button
                       key={token.id}
-                      disabled={isEvaluated}
+                      disabled={isEvaluated || hasNoHearts}
                       onClick={() => setActiveBlankIndex(bIdx)}
                       className={`px-3 py-1 rounded-xl text-base transition inline-flex items-center gap-1 ${blankStyle}`}
                     >
@@ -559,12 +616,10 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                 </div>
                 <div className="p-4 bg-white border border-slate-100 rounded-2xl flex flex-wrap gap-2 items-center justify-center min-h-[90px]">
                   {missingOptions.map((opt) => {
-                    // Check if this option is already used
-                    const isUsed = Object.values(userAnswers).includes(opt.word);
                     return (
                       <button
                         key={opt.id}
-                        disabled={isEvaluated || activeBlankIndex === null}
+                        disabled={isEvaluated || activeBlankIndex === null || hasNoHearts}
                         onClick={() => handleChooseOption(opt.word)}
                         className={`font-bold px-4 py-2.5 rounded-xl border-2 transition text-sm ${
                           activeBlankIndex === null
@@ -608,6 +663,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
               <button
                 onClick={handleNextVerse}
+                disabled={hasNoHearts}
                 className={`font-black px-6 py-3 rounded-xl text-white shadow transition text-sm flex items-center gap-2 shrink-0 ${
                   isCorrectResult 
                     ? "bg-[#58CC02] hover:bg-[#46a302] shadow-[0_3px_0_0_#388E3C]" 
@@ -630,9 +686,9 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
               </button>
               <button
                 onClick={handleCheckAnswer}
-                disabled={gameMode === "order" ? selectedWords.length === 0 : Object.keys(userAnswers).length === 0}
+                disabled={isEvaluated || hasNoHearts || (gameMode === "order" ? selectedWords.length === 0 : Object.keys(userAnswers).length === 0)}
                 className={`font-black px-8 py-3.5 rounded-2xl text-white text-sm transition flex items-center gap-2 ${
-                  (gameMode === "order" ? selectedWords.length > 0 : Object.keys(userAnswers).length > 0)
+                  (!isEvaluated && !hasNoHearts && (gameMode === "order" ? selectedWords.length > 0 : Object.keys(userAnswers).length > 0))
                     ? "bg-[#58CC02] hover:bg-[#46a302] shadow-[0_4px_0_0_#388E3C] transform active:translate-y-1"
                     : "bg-slate-200 text-slate-400 cursor-not-allowed"
                 }`}
