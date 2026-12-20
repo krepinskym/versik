@@ -8,8 +8,9 @@ import { VersikProvider } from "@/context/VersikContext";
 import { Navbar } from "@/components/Navbar";
 import { HomeScreen } from "@/components/HomeScreen";
 import { VersesScreen } from "@/components/VersesScreen";
+import { LearningScreen } from "@/components/LearningScreen";
 import { SimpleScreen } from "@/components/SimpleScreen";
-import { BookOpen, BarChart2, User } from "lucide-react";
+import { BarChart2, User } from "lucide-react";
 import NotFound from "./pages/NotFound";
 
 const queryClient = new QueryClient();
@@ -23,15 +24,7 @@ function MainLayout() {
       
       <main className="flex-1 p-4 sm:p-8 max-w-6xl mx-auto w-full">
         {activeTab === "domu" && <HomeScreen setActiveTab={setActiveTab} />}
-        {activeTab === "uceni" && (
-          <SimpleScreen
-            title="Učení a procvičování"
-            description="Zde bude probíhat interaktivní procvičování veršů (kvízy, doplňování slov, flashcards). Připravuje se v další etapě!"
-            icon={BookOpen}
-            actionLabel="Zpět na domů"
-            onAction={() => setActiveTab("domu")}
-          />
-        )}
+        {activeTab === "uceni" && <LearningScreen setActiveTab={setActiveTab} />}
         {activeTab === "verze" && <VersesScreen />}
         {activeTab === "statistiky" && (
           <SimpleScreen
