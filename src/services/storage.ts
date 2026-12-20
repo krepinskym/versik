@@ -70,37 +70,41 @@ export function sanitizeProfile(raw: unknown): UserProfile {
  * Validates and repairs verses list from raw storage
  */
 export function sanitizeVerses(raw: unknown): Verse[] {
-  if (!Array.isArray(raw) || raw.length === 0) {
-    return [...DEFAULT_VERSES];
+  if (Array.isArray(raw)) {
+    if (raw.length === 0) {
+      return [];
+    }
+
+    const sanitized: Verse[] = [];
+
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const v = item as Partial<Verse>;
+
+      if (!v.reference || !v.text) continue;
+
+      const mastery = typeof v.masteryLevel === "number" && !isNaN(v.masteryLevel)
+        ? Math.max(1, Math.min(5, Math.floor(v.masteryLevel)))
+        : 1;
+
+      sanitized.push({
+        id: typeof v.id === "string" && v.id.trim() ? v.id : `verse-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        reference: String(v.reference).trim(),
+        text: String(v.text).trim(),
+        translation: typeof v.translation === "string" && v.translation.trim() ? v.translation.trim() : "ČEP",
+        category: typeof v.category === "string" && v.category.trim() ? v.category.trim() : "Obecné",
+        masteryLevel: mastery,
+        correctCount: typeof v.correctCount === "number" && !isNaN(v.correctCount) ? Math.max(0, Math.floor(v.correctCount)) : 0,
+        mistakesCount: typeof v.mistakesCount === "number" && !isNaN(v.mistakesCount) ? Math.max(0, Math.floor(v.mistakesCount)) : 0,
+        lastPracticedAt: typeof v.lastPracticedAt === "string" ? v.lastPracticedAt : null,
+        createdAt: typeof v.createdAt === "string" ? v.createdAt : new Date().toISOString(),
+      });
+    }
+
+    return sanitized;
   }
 
-  const sanitized: Verse[] = [];
-
-  for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
-    const v = item as Partial<Verse>;
-
-    if (!v.reference || !v.text) continue;
-
-    const mastery = typeof v.masteryLevel === "number" && !isNaN(v.masteryLevel)
-      ? Math.max(1, Math.min(5, Math.floor(v.masteryLevel)))
-      : 1;
-
-    sanitized.push({
-      id: typeof v.id === "string" && v.id.trim() ? v.id : `verse-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      reference: String(v.reference).trim(),
-      text: String(v.text).trim(),
-      translation: typeof v.translation === "string" && v.translation.trim() ? v.translation.trim() : "ČEP",
-      category: typeof v.category === "string" && v.category.trim() ? v.category.trim() : "Obecné",
-      masteryLevel: mastery,
-      correctCount: typeof v.correctCount === "number" && !isNaN(v.correctCount) ? Math.max(0, Math.floor(v.correctCount)) : 0,
-      mistakesCount: typeof v.mistakesCount === "number" && !isNaN(v.mistakesCount) ? Math.max(0, Math.floor(v.mistakesCount)) : 0,
-      lastPracticedAt: typeof v.lastPracticedAt === "string" ? v.lastPracticedAt : null,
-      createdAt: typeof v.createdAt === "string" ? v.createdAt : new Date().toISOString(),
-    });
-  }
-
-  return sanitized.length > 0 ? sanitized : [...DEFAULT_VERSES];
+  return [...DEFAULT_VERSES];
 }
 
 /**
