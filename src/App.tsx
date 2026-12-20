@@ -9,6 +9,7 @@ import { Navbar } from "@/components/Navbar";
 import { HomeScreen } from "@/components/HomeScreen";
 import { VersesScreen } from "@/components/VersesScreen";
 import { LearningScreen } from "@/components/LearningScreen";
+import { StatsScreen } from "@/components/StatsScreen";
 import { SimpleScreen } from "@/components/SimpleScreen";
 import { BarChart2, User } from "lucide-react";
 import NotFound from "./pages/NotFound";
@@ -26,15 +27,7 @@ function MainLayout() {
         {activeTab === "domu" && <HomeScreen setActiveTab={setActiveTab} />}
         {activeTab === "uceni" && <LearningScreen setActiveTab={setActiveTab} />}
         {activeTab === "verze" && <VersesScreen />}
-        {activeTab === "statistiky" && (
-          <SimpleScreen
-            title="Statistiky a pokrok"
-            description="Detailní přehled o vašem učení, statistiky zvládnutí veršů a historie úspěšnosti."
-            icon={BarChart2}
-            actionLabel="Zpět na domů"
-            onAction={() => setActiveTab("domu")}
-          />
-        )}
+        {activeTab === "statistiky" && <StatsScreen />}
         {activeTab === "profil" && (
           <SimpleScreen
             title="Uživatelský profil"
