@@ -5,9 +5,17 @@ export const DEFAULT_PROFILE: UserProfile = {
   maxHearts: 5,
   xp: 0,
   streak: 0,
+  maxStreak: 0,
   lastActiveDate: null,
   lastHeartRefillAt: null,
   updatedAt: new Date().toISOString(),
+  dailyActivity: {},
+  gameModeStats: {
+    order: 0,
+    blanks: 0,
+    quiz: 0,
+    vanishing: 0,
+  },
 };
 
 export const DEFAULT_VERSES: Verse[] = [
