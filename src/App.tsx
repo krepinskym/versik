@@ -7,8 +7,9 @@ import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { VersikProvider } from "@/context/VersikContext";
 import { Navbar } from "@/components/Navbar";
 import { HomeScreen } from "@/components/HomeScreen";
+import { VersesScreen } from "@/components/VersesScreen";
 import { SimpleScreen } from "@/components/SimpleScreen";
-import { BookOpen, Bookmark, BarChart2, User } from "lucide-react";
+import { BookOpen, BarChart2, User } from "lucide-react";
 import NotFound from "./pages/NotFound";
 
 const queryClient = new QueryClient();
@@ -31,15 +32,7 @@ function MainLayout() {
             onAction={() => setActiveTab("domu")}
           />
         )}
-        {activeTab === "verze" && (
-          <SimpleScreen
-            title="Moje verše"
-            description="Správa vašich uložených biblických veršů, přidávání nových a filtrování podle kategorií."
-            icon={Bookmark}
-            actionLabel="Přejít na učení"
-            onAction={() => setActiveTab("uceni")}
-          />
-        )}
+        {activeTab === "verze" && <VersesScreen />}
         {activeTab === "statistiky" && (
           <SimpleScreen
             title="Statistiky a pokrok"
