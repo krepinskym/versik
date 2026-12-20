@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { useVersik } from "@/context/VersikContext";
 import { Verse } from "@/types/versik";
+import { selectIntelligentVerses } from "@/services/intelligentSelection";
 import { 
   BookOpen, 
   CheckCircle2, 
@@ -15,10 +16,7 @@ import {
   Eye,
   Layers,
   Check,
-  HelpCircle,
-  Clock,
-  Flame,
-  ShieldAlert
+  Flame
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -50,6 +48,11 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
   // Mode selection: "order" (Skládání slov) | "blanks" (Doplňování chybějících slov) | "quiz" (Kvíz biblických odkazů) | "vanishing" (Mizející text)
   const [gameMode, setGameMode] = useState<"order" | "blanks" | "quiz" | "vanishing">("order");
+  
+  // Lesson configuration state
+  const [lessonLengthChoice, setLessonLengthChoice] = useState<5 | 10>(5);
+  const [sessionVerses, setSessionVerses] = useState<Verse[]>([]);
+  const [selectionConfigured, setSelectionConfigured] = useState<boolean>(false);
 
   // Active verse being practiced
   const [currentVerseIndex, setCurrentVerseIndex] = useState(0);
@@ -75,7 +78,6 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
   const [selectedQuizReference, setSelectedQuizReference] = useState<string | null>(null);
 
   // --- Mode 4: Mizející text state ---
-  // Fáze: 1 = Přečti si verš, 2 = Mizící slova (úrovně skrytí: 25%, 50%, 75%), 3 = Vybav si verš, 4 = Sebehodnocení
   const [vanishingPhase, setVanishingPhase] = useState<1 | 2 | 3 | 4>(1);
   const [vanishingLevelIndex, setVanishingLevelIndex] = useState<number>(0); // 0 = 25%, 1 = 50%, 2 = 75%
   const [vanishingHiddenSet, setVanishingHiddenSet] = useState<Set<number>>(new Set());
@@ -88,8 +90,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
   const [isCorrectResult, setIsCorrectResult] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
 
-  const availableVerses = verses;
-  const currentVerse = availableVerses[currentVerseIndex] || null;
+  const currentVerse = sessionVerses[currentVerseIndex] || null;
 
   // Check if hearts are depleted
   const hasNoHearts = profile.hearts <= 0;
@@ -185,7 +186,8 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       setSelectedQuizReference(null);
 
       const correctRef = verse.reference;
-      const otherVerses = availableVerses.filter(v => v.id !== verse.id);
+      // Use verses from library for quiz distractors
+      const otherVerses = verses.filter(v => v.id !== verse.id);
       
       const shuffledOthers = [...otherVerses].sort(() => Math.random() - 0.5);
       const uniqueOtherRefs: string[] = [];
@@ -220,7 +222,6 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     const rawTokens = verse.text.replace(/[„“”«»]/g, "").trim().split(/\s+/);
     const totalWords = rawTokens.length;
     
-    // Percentages for levels: level 0 = ~25%, level 1 = ~50%, level 2 = ~75%
     const percentages = [0.25, 0.50, 0.75];
     const targetPct = percentages[levelIdx] || 0.25;
     let countToHide = Math.round(totalWords * targetPct);
@@ -242,17 +243,26 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     setVanishingTokens(tokens);
   };
 
-  const handleStartSession = (mode?: "order" | "blanks" | "quiz" | "vanishing") => {
-    if (availableVerses.length === 0) return;
-    if (profile.hearts <= 0) return;
-    const chosenMode = mode || gameMode;
-    setGameMode(chosenMode);
+  const handleSelectModeAndProceed = (mode: "order" | "blanks" | "quiz" | "vanishing") => {
+    if (verses.length === 0) return;
+    if (hasNoHearts && mode !== "vanishing") return;
+    setGameMode(mode);
+    setSelectionConfigured(true);
+  };
+
+  const handleStartSessionWithLength = (length: 5 | 10) => {
+    setLessonLengthChoice(length);
+    const selected = selectIntelligentVerses(verses, length);
+    if (selected.length === 0) return;
+
+    setSessionVerses(selected);
     setCurrentVerseIndex(0);
     setSessionXpEarned(0);
     setSessionCorrectCount(0);
     setSessionFinished(false);
     setSessionStarted(true);
-    preparePuzzle(availableVerses[0], chosenMode);
+    setSelectionConfigured(false);
+    preparePuzzle(selected[0], gameMode);
   };
 
   // Mode 1 handlers
@@ -303,25 +313,21 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     setSelectedQuizReference(ref);
   };
 
-  // Mode 4 (Vanishing text) handlers
+  // Mode 4 handlers
   const handleVanishingNextLevelOrPhase = () => {
     if (vanishingPhase === 1) {
-      // Move to Phase 2 (Mizící slova), start at level index 0 (25%)
       setVanishingPhase(2);
       setVanishingLevelIndex(0);
       if (currentVerse) prepareVanishingLevels(currentVerse, 0);
     } else if (vanishingPhase === 2) {
-      // We are in Phase 2 with disappearing words. User can advance levels or move to Phase 3
       if (vanishingLevelIndex < 2) {
         const nextLvl = vanishingLevelIndex + 1;
         setVanishingLevelIndex(nextLvl);
         if (currentVerse) prepareVanishingLevels(currentVerse, nextLvl);
       } else {
-        // Finished 75% level, move to Phase 3 (Vybav si verš)
         setVanishingPhase(3);
       }
     } else if (vanishingPhase === 3) {
-      // Move to Phase 4 (Sebehodnocení)
       setVanishingPhase(4);
     }
   };
@@ -341,9 +347,9 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
   const handleVanishingNextVerse = () => {
     const nextIdx = currentVerseIndex + 1;
-    if (nextIdx < availableVerses.length) {
+    if (nextIdx < sessionVerses.length) {
       setCurrentVerseIndex(nextIdx);
-      preparePuzzle(availableVerses[nextIdx], "vanishing");
+      preparePuzzle(sessionVerses[nextIdx], "vanishing");
     } else {
       setSessionFinished(true);
     }
@@ -409,9 +415,9 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
   const handleNextVerse = () => {
     if (profile.hearts <= 0) return;
     const nextIdx = currentVerseIndex + 1;
-    if (nextIdx < availableVerses.length) {
+    if (nextIdx < sessionVerses.length) {
       setCurrentVerseIndex(nextIdx);
-      preparePuzzle(availableVerses[nextIdx], gameMode);
+      preparePuzzle(sessionVerses[nextIdx], gameMode);
     } else {
       setSessionFinished(true);
     }
@@ -444,7 +450,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
               <Heart className="w-4 h-4 fill-white" /> Doplnit srdíčka
             </button>
             <button
-              onClick={() => setSessionStarted(false)}
+              onClick={() => { setSessionStarted(false); setSelectionConfigured(false); }}
               className="w-full sm:w-auto bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-6 py-3.5 rounded-2xl text-sm transition"
             >
               Ukončit lekci
@@ -455,7 +461,91 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     );
   }
 
-  // If session hasn't started
+  // STEP 2: Choose lesson length (5 or 10 verses) in Duolingo style after selecting mode
+  if (selectionConfigured) {
+    const modeTitle = gameMode === "order" 
+      ? "Skládání slov" 
+      : gameMode === "blanks" 
+      ? "Doplňování slov" 
+      : gameMode === "quiz" 
+      ? "Kvíz biblických odkazů" 
+      : "Mizející text";
+
+    const totalAvailable = verses.length;
+
+    return (
+      <div className="space-y-8 pb-20 md:pb-8 max-w-2xl mx-auto">
+        <div className="bg-white p-8 sm:p-12 rounded-3xl border border-slate-100 shadow-sm text-center space-y-6">
+          <div className="w-16 h-16 bg-emerald-50 text-emerald-600 rounded-2xl mx-auto flex items-center justify-center border-2 border-emerald-200 shadow-inner">
+            <Sparkles className="w-8 h-8" />
+          </div>
+
+          <div className="space-y-3">
+            <span className="bg-emerald-100 text-emerald-800 font-bold px-3 py-1 rounded-full text-xs uppercase tracking-wider inline-block">
+              Inteligentní lekce • {modeTitle}
+            </span>
+            <h2 className="text-3xl font-black text-slate-800 tracking-tight">
+              Zvol délku lekce
+            </h2>
+            <p className="text-slate-500 max-w-md mx-auto text-sm">
+              Aplikace automaticky vybere nejvhodnější verše z tvé knihovny ({totalAvailable} dostupných) na základě tvé historie procvičování.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+            {/* 5 veršů – krátká lekci */}
+            <button
+              onClick={() => handleStartSessionWithLength(5)}
+              className="p-6 rounded-3xl text-left flex flex-col justify-between group bg-white hover:bg-emerald-50/60 border-2 border-slate-200 hover:border-emerald-400 shadow-[0_4px_0_0_#e2e8f0] hover:shadow-[0_4px_0_0_#34d399] transform active:translate-y-1 transition space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <span className="bg-emerald-100 text-emerald-800 font-black px-3 py-1 rounded-xl text-xs">
+                  Rychlá lekce
+                </span>
+                <span className="text-2xl font-black text-slate-800">5 veršů</span>
+              </div>
+              <p className="text-xs text-slate-500 font-medium">
+                Ideální pro rychlé procvičení během dne a udržení denní série.
+              </p>
+              <div className="text-xs font-bold text-emerald-600 flex items-center gap-1 group-hover:translate-x-1 transition">
+                Zahájit lekci <ArrowRight className="w-3.5 h-3.5" />
+              </div>
+            </button>
+
+            {/* 10 veršů – dlouhá lekce */}
+            <button
+              onClick={() => handleStartSessionWithLength(10)}
+              className="p-6 rounded-3xl text-left flex flex-col justify-between group bg-white hover:bg-blue-50/60 border-2 border-slate-200 hover:border-blue-400 shadow-[0_4px_0_0_#e2e8f0] hover:shadow-[0_4px_0_0_#60a5fa] transform active:translate-y-1 transition space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <span className="bg-blue-100 text-blue-800 font-black px-3 py-1 rounded-xl text-xs">
+                  Intenzivní lekce
+                </span>
+                <span className="text-2xl font-black text-slate-800">10 veršů</span>
+              </div>
+              <p className="text-xs text-slate-500 font-medium">
+                Důkladné procvičení většího množství veršů pro hlubší zapamatování.
+              </p>
+              <div className="text-xs font-bold text-blue-600 flex items-center gap-1 group-hover:translate-x-1 transition">
+                Zahájit lekci <ArrowRight className="w-3.5 h-3.5" />
+              </div>
+            </button>
+          </div>
+
+          <div className="pt-2">
+            <button
+              onClick={() => setSelectionConfigured(false)}
+              className="text-sm font-bold text-slate-400 hover:text-slate-700 transition"
+            >
+              ← Zpět na výběr herního režimu
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // STEP 1: If session hasn't started, show mode selector
   if (!sessionStarted) {
     return (
       <div className="space-y-8 pb-20 md:pb-8 max-w-4xl mx-auto">
@@ -466,13 +556,13 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
           <div className="space-y-3">
             <span className="bg-emerald-100 text-emerald-800 font-bold px-3 py-1 rounded-full text-xs uppercase tracking-wider inline-block">
-              Herní zóna • Učení veršů
+              Inteligentní lekce • Výběr režimu
             </span>
             <h1 className="text-3xl sm:text-4xl font-black text-slate-800 tracking-tight">
-              Vyber si způsob procvičování
+              Co chceš procvičovat?
             </h1>
             <p className="text-slate-500 max-w-md mx-auto text-base">
-              Zvol si herní režim a procvičuj své biblické verše interaktivní formou.
+              Zvol si herní režim. Poté si vybereš délku lekce a aplikace automaticky sestaví nejvhodnější verše.
             </p>
           </div>
 
@@ -491,12 +581,12 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
             </div>
           )}
 
-          {availableVerses.length > 0 ? (
+          {verses.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-4">
               {/* Režim 1: Skládání slov */}
               <button
                 disabled={hasNoHearts}
-                onClick={() => handleStartSession("order")}
+                onClick={() => handleSelectModeAndProceed("order")}
                 className={`p-6 rounded-2xl text-left flex flex-col justify-between group transition ${
                   hasNoHearts 
                     ? "bg-slate-200 text-slate-400 cursor-not-allowed shadow-none" 
@@ -513,14 +603,14 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                   </p>
                 </div>
                 <div className={`mt-4 text-xs font-bold px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit ${hasNoHearts ? "bg-slate-300 text-slate-600" : "bg-emerald-600 text-white"}`}>
-                  Spustit <ArrowRight className="w-3.5 h-3.5" />
+                  Vybrat <ArrowRight className="w-3.5 h-3.5" />
                 </div>
               </button>
 
               {/* Režim 2: Doplňování slov */}
               <button
                 disabled={hasNoHearts}
-                onClick={() => handleStartSession("blanks")}
+                onClick={() => handleSelectModeAndProceed("blanks")}
                 className={`p-6 rounded-2xl text-left flex flex-col justify-between group transition ${
                   hasNoHearts 
                     ? "bg-slate-200 text-slate-400 cursor-not-allowed shadow-none" 
@@ -537,39 +627,39 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                   </p>
                 </div>
                 <div className={`mt-4 text-xs font-bold px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit ${hasNoHearts ? "bg-slate-300 text-slate-600" : "bg-blue-600 text-white"}`}>
-                  Spustit <ArrowRight className="w-3.5 h-3.5" />
+                  Vybrat <ArrowRight className="w-3.5 h-3.5" />
                 </div>
               </button>
 
               {/* Režim 3: Kvíz odkazů */}
               <button
-                disabled={hasNoHearts || availableVerses.length < 4}
-                onClick={() => handleStartSession("quiz")}
+                disabled={hasNoHearts || verses.length < 4}
+                onClick={() => handleSelectModeAndProceed("quiz")}
                 className={`p-6 rounded-2xl text-left flex flex-col justify-between group transition ${
-                  hasNoHearts || availableVerses.length < 4
+                  hasNoHearts || verses.length < 4
                     ? "bg-slate-200 text-slate-400 cursor-not-allowed shadow-none" 
                     : "bg-purple-600 hover:bg-purple-700 text-white shadow-[0_4px_0_0_#581c87] transform active:translate-y-1"
                 }`}
               >
                 <div>
-                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-3 ${hasNoHearts || availableVerses.length < 4 ? "bg-slate-300 text-slate-500" : "bg-purple-500/50 text-white"}`}>
+                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-3 ${hasNoHearts || verses.length < 4 ? "bg-slate-300 text-slate-500" : "bg-purple-500/50 text-white"}`}>
                     <ListOrdered className="w-6 h-6" />
                   </div>
                   <h3 className="text-base font-black mb-1">Kvíz odkazů</h3>
-                  <p className={`text-xs font-medium ${hasNoHearts || availableVerses.length < 4 ? "text-slate-500" : "text-purple-100"}`}>
-                    {availableVerses.length < 4 
+                  <p className={`text-xs font-medium ${hasNoHearts || verses.length < 4 ? "text-slate-500" : "text-purple-100"}`}>
+                    {verses.length < 4 
                       ? "Pro kvíz je potřeba alespoň 4 verše v knihovně." 
                       : "Uhodni správný biblický odkaz k danému verši."}
                   </p>
                 </div>
-                <div className={`mt-4 text-xs font-bold px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit ${hasNoHearts || availableVerses.length < 4 ? "bg-slate-300 text-slate-600" : "bg-purple-800 text-white"}`}>
-                  Spustit <ArrowRight className="w-3.5 h-3.5" />
+                <div className={`mt-4 text-xs font-bold px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit ${hasNoHearts || verses.length < 4 ? "bg-slate-300 text-slate-600" : "bg-purple-800 text-white"}`}>
+                  Vybrat <ArrowRight className="w-3.5 h-3.5" />
                 </div>
               </button>
 
-              {/* Režim 4: Mizející text (Nový) */}
+              {/* Režim 4: Mizející text */}
               <button
-                onClick={() => handleStartSession("vanishing")}
+                onClick={() => handleSelectModeAndProceed("vanishing")}
                 className="p-6 rounded-2xl text-left flex flex-col justify-between group transition bg-amber-500 hover:bg-amber-600 text-white shadow-[0_4px_0_0_#b45309] transform active:translate-y-1"
               >
                 <div>
@@ -582,7 +672,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                   </p>
                 </div>
                 <div className="mt-4 text-xs font-bold px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit bg-amber-700 text-white">
-                  Spustit <ArrowRight className="w-3.5 h-3.5" />
+                  Vybrat <ArrowRight className="w-3.5 h-3.5" />
                 </div>
               </button>
             </div>
@@ -602,7 +692,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     );
   }
 
-  // If session is finished
+  // If session is finished (Comprehensive lesson summary)
   if (sessionFinished) {
     const modeTitle = gameMode === "order" 
       ? "Skládání slov" 
@@ -611,6 +701,8 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       : gameMode === "quiz" 
       ? "Kvíz biblických odkazů" 
       : "Mizející text";
+
+    const mistakeCount = sessionVerses.length - sessionCorrectCount;
 
     return (
       <div className="space-y-8 pb-20 md:pb-8 max-w-2xl mx-auto">
@@ -621,34 +713,62 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
           <div className="space-y-2">
             <span className="bg-yellow-100 text-yellow-800 font-bold px-3 py-1 rounded-full text-xs uppercase tracking-wider inline-block">
-              Procvičování dokončeno!
+              Lekce dokončena! • {modeTitle} ({lessonLengthChoice} veršů)
             </span>
             <h2 className="text-3xl font-black text-slate-800">Skvělá práce!</h2>
-            <p className="text-slate-500">Úspěšně jsi dokončil lekci v režimu {modeTitle}.</p>
+            <p className="text-slate-500">Úspěšně jsi prošel inteligentní lekci veršů.</p>
           </div>
 
-          <div className="grid grid-cols-2 gap-4 max-w-sm mx-auto py-4">
-            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100">
-              <span className="text-xs text-slate-400 font-bold uppercase">Získáno XP</span>
-              <div className="text-2xl font-black text-yellow-600 mt-1 flex items-center justify-center gap-1">
-                <Zap className="w-5 h-5 fill-yellow-500" /> +{sessionXpEarned}
+          {/* Detailed summary statistics */}
+          <div className="grid grid-cols-3 gap-3 max-w-md mx-auto py-2">
+            <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100 text-center">
+              <span className="text-[10px] text-slate-400 font-bold uppercase">Dokončeno</span>
+              <div className="text-xl font-black text-slate-800 mt-1">
+                {sessionVerses.length} veršů
               </div>
             </div>
 
-            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100">
-              <span className="text-xs text-slate-400 font-bold uppercase">Dokončeno</span>
-              <div className="text-2xl font-black text-emerald-600 mt-1 flex items-center justify-center gap-1">
-                <CheckCircle2 className="w-5 h-5" /> {sessionCorrectCount}/{availableVerses.length}
+            <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100 text-center">
+              <span className="text-[10px] text-slate-400 font-bold uppercase">Správně / Chyby</span>
+              <div className="text-xl font-black text-emerald-600 mt-1">
+                {sessionCorrectCount} / {Math.max(0, mistakeCount)}
+              </div>
+            </div>
+
+            <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100 text-center">
+              <span className="text-[10px] text-slate-400 font-bold uppercase">Získáno XP</span>
+              <div className="text-xl font-black text-yellow-600 mt-1 flex items-center justify-center gap-0.5">
+                <Zap className="w-4 h-4 fill-yellow-500" /> +{sessionXpEarned}
               </div>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-4 pt-4">
+          {/* List of practiced verses and their current mastery level */}
+          <div className="space-y-2 text-left">
+            <h3 className="text-xs font-bold text-slate-400 uppercase px-1">Přehled procvičených veršů v lekci</h3>
+            <div className="bg-slate-50 rounded-2xl p-4 border border-slate-100 space-y-2.5 max-h-56 overflow-y-auto">
+              {sessionVerses.map((v) => (
+                <div key={v.id} className="flex items-center justify-between bg-white p-3 rounded-xl border border-slate-200/70 text-xs">
+                  <div>
+                    <span className="font-bold text-slate-800">{v.reference}</span>
+                    <span className="text-slate-400 ml-2 truncate max-w-[200px] inline-block align-bottom">„{v.text}“</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="bg-emerald-100 text-emerald-800 font-black px-2 py-0.5 rounded-lg">
+                      Úroveň {v.masteryLevel}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-4 pt-2">
             <button
-              onClick={() => setSessionStarted(false)}
+              onClick={() => { setSessionStarted(false); setSelectionConfigured(false); }}
               className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-6 py-3.5 rounded-2xl text-sm transition flex items-center gap-2"
             >
-              <RotateCcw className="w-4 h-4" /> Zvolit jiný režim
+              <RotateCcw className="w-4 h-4" /> Další lekce
             </button>
             <button
               onClick={() => setActiveTab("domu")}
@@ -676,22 +796,22 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       <div className="flex items-center justify-between bg-white p-4 rounded-3xl border border-slate-100 shadow-sm">
         <div className="flex items-center gap-3">
           <button
-            onClick={() => setSessionStarted(false)}
+            onClick={() => { setSessionStarted(false); setSelectionConfigured(false); }}
             className="text-slate-400 hover:text-slate-700 font-bold text-sm px-3 py-1.5 rounded-xl bg-slate-50"
           >
             Ukončit
           </button>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-black bg-slate-100 text-slate-700 px-2.5 py-1 rounded-lg">
               {modeBadgeText}
             </span>
             <span className="text-sm font-bold text-slate-600">
-              Verš {currentVerseIndex + 1} z {availableVerses.length}
+              Verš {currentVerseIndex + 1} z {sessionVerses.length}
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3">
           <div className="flex items-center gap-1 font-black text-rose-500 bg-rose-50 px-3 py-1 rounded-xl border border-rose-200 text-sm">
             <Heart className="w-4 h-4 fill-rose-500" /> {profile.hearts}/{profile.maxHearts}
           </div>
@@ -707,7 +827,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
           <div className="space-y-2 text-center">
             {gameMode !== "quiz" && (
               <span className="bg-emerald-50 text-emerald-700 font-black px-3 py-1 rounded-full text-xs border border-emerald-200 inline-block">
-                {currentVerse.reference} ({currentVerse.translation})
+                {currentVerse.reference} ({currentVerse.translation}) • Mistrovství: Úroveň {currentVerse.masteryLevel}
               </span>
             )}
             {gameMode === "quiz" && (
@@ -786,7 +906,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
             <div className="space-y-6">
               {/* Text with interactive blanks */}
               <div className="p-6 bg-slate-50 border border-slate-200 rounded-3xl flex flex-wrap gap-2.5 items-center text-lg leading-loose font-medium text-slate-800">
-                {blankTokens.map((token, idx) => {
+                {blankTokens.map((token) => {
                   if (!token.isBlank || token.blankIndex === undefined) {
                     return <span key={token.id}>{token.originalWord}</span>;
                   }
@@ -1066,7 +1186,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
               {vanishingPhase < 4 && (
                 <div className="flex justify-between items-center pt-2">
                   <button
-                    onClick={() => setSessionStarted(false)}
+                    onClick={() => { setSessionStarted(false); setSelectionConfigured(false); }}
                     className="text-sm font-bold text-slate-500 hover:text-slate-800"
                   >
                     Ukončit režim
@@ -1126,7 +1246,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
           {!isEvaluated && gameMode !== "vanishing" && (
             <div className="flex justify-between items-center pt-2">
               <button
-                onClick={() => setSessionStarted(false)}
+                onClick={() => { setSessionStarted(false); setSelectionConfigured(false); }}
                 className="text-sm font-bold text-slate-500 hover:text-slate-800"
               >
                 Změnit herní režim
