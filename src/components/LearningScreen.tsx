@@ -14,7 +14,9 @@ import {
   Flame, 
   AlertTriangle,
   Check,
-  Bookmark
+  Bookmark,
+  Layers,
+  HelpCircle
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -23,8 +25,23 @@ interface WordItem {
   word: string;
 }
 
+interface BlankToken {
+  id: string;
+  originalWord: string;
+  isBlank: boolean;
+  blankIndex?: number;
+}
+
+interface MissingWordOption {
+  id: string;
+  word: string;
+}
+
 export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) => void }) {
   const { verses, profile, recordPracticeResult, useHeart } = useVersik();
+
+  // Mode selection: "order" (Skládání slov) | "blanks" (Doplňování chybějících slov)
+  const [gameMode, setGameMode] = useState<"order" | "blanks">("order");
 
   // Active verse being practiced
   const [currentVerseIndex, setCurrentVerseIndex] = useState(0);
@@ -35,110 +52,236 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
   const [sessionXpEarned, setSessionXpEarned] = useState(0);
   const [sessionCorrectCount, setSessionCorrectCount] = useState(0);
 
-  // Puzzle state
+  // --- Mode 1: Skládání slov state ---
   const [shuffledWords, setShuffledWords] = useState<WordItem[]>([]);
   const [selectedWords, setSelectedWords] = useState<WordItem[]>([]);
+
+  // --- Mode 2: Doplňování chybějících slov state ---
+  const [blankTokens, setBlankTokens] = useState<BlankToken[]>([]);
+  const [missingOptions, setMissingOptions] = useState<MissingWordOption[]>([]);
+  const [userAnswers, setUserAnswers] = useState<Record<number, string>>({}); // blankIndex -> chosen word
+  const [activeBlankIndex, setActiveBlankIndex] = useState<number | null>(null);
+
+  // Common evaluation state
   const [isEvaluated, setIsEvaluated] = useState(false);
   const [isCorrectResult, setIsCorrectResult] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
 
-  // Select verses available for practice (must have at least 1 verse)
   const availableVerses = verses;
-
-  // Current verse
   const currentVerse = availableVerses[currentVerseIndex] || null;
 
-  // Initialize words for current verse
-  const preparePuzzle = (verse: Verse) => {
+  // Prepare puzzle based on current game mode
+  const preparePuzzle = (verse: Verse, mode: "order" | "blanks") => {
     if (!verse || !verse.text) return;
 
-    // Clean text or keep exact words
-    // Split by whitespace
-    const rawTokens = verse.text.replace(/[„“”«»]/g, "").trim().split(/\s+/);
-    
-    const items: WordItem[] = rawTokens.map((word, idx) => ({
-      id: `w-${idx}-${Math.random().toString(36).substring(2, 6)}`,
-      word
-    }));
-
-    // Shuffle items
-    const shuffled = [...items].sort(() => Math.random() - 0.5);
-    setShuffledWords(shuffled);
-    setSelectedWords([]);
     setIsEvaluated(false);
     setIsCorrectResult(false);
     setErrorMessage("");
+
+    const rawTokens = verse.text.replace(/[„“”«»]/g, "").trim().split(/\s+/);
+
+    if (mode === "order") {
+      const items: WordItem[] = rawTokens.map((word, idx) => ({
+        id: `w-${idx}-${Math.random().toString(36).substring(2, 6)}`,
+        word
+      }));
+      const shuffled = [...items].sort(() => Math.random() - 0.5);
+      setShuffledWords(shuffled);
+      setSelectedWords([]);
+    } else {
+      // Blanks mode
+      // Determine how many words to blank out (difficulty adjustment: ~30-40% of words, min 1, max 6)
+      const totalWords = rawTokens.length;
+      let blanksCount = Math.floor(totalWords * 0.35);
+      if (blanksCount < 1) blanksCount = 1;
+      if (blanksCount > 6) blanksCount = 6;
+      if (blanksCount >= totalWords) blanksCount = Math.max(1, totalWords - 1);
+
+      // Pick random indices to blank out
+      const indicesSet = new Set<number>();
+      while (indicesSet.size < blanksCount && indicesSet.size < totalWords) {
+        const randIdx = Math.floor(Math.random() * totalWords);
+        // Avoid blanking very short punctuation-only or tiny words if possible, but any word is fine
+        indicesSet.add(randIdx);
+      }
+
+      const newBlankTokens: BlankToken[] = [];
+      const correctWordsForBlanks: { blankIndex: number; word: string }[] = [];
+      let blankCounter = 0;
+
+      rawTokens.forEach((word, idx) => {
+        const isBlank = indicesSet.has(idx);
+        if (isBlank) {
+          const bIdx = blankCounter++;
+          newBlankTokens.push({
+            id: `token-${idx}`,
+            originalWord: word,
+            isBlank: true,
+            blankIndex: bIdx
+          });
+          correctWordsForBlanks.push({ blankIndex: bIdx, word });
+        } else {
+          newBlankTokens.push({
+            id: `token-${idx}`,
+            originalWord: word,
+            isBlank: false
+          });
+        }
+      });
+
+      setBlankTokens(newBlankTokens);
+      setUserAnswers({});
+      setActiveBlankIndex(null);
+
+      // Generate options: correct words + distractors (other words from verse or common words)
+      const optionsList: MissingWordOption[] = correctWordsForBlanks.map((item, i) => ({
+        id: `opt-corr-${i}-${Math.random().toString(36).substring(2, 5)}`,
+        word: item.word
+      }));
+
+      // Add distractors from other words in the verse that are not blanked
+      const nonBlankWords = rawTokens.filter((_, idx) => !indicesSet.has(idx));
+      const distractorCount = Math.min(4, nonBlankWords.length);
+      for (let i = 0; i < distractorCount; i++) {
+        const randWord = nonBlankWords[Math.floor(Math.random() * nonBlankWords.length)];
+        optionsList.push({
+          id: `opt-dist-${i}-${Math.random().toString(36).substring(2, 5)}`,
+          word: randWord
+        });
+      }
+
+      // If we still need more options, add some standard biblical/common distractors
+      const extraPool = ["Hospodin", "Ježíš", "Bůh", "láska", "srdce", "duch", "slovo", "světlo", "víra"];
+      while (optionsList.length < blanksCount + 3) {
+        const randExtra = extraPool[Math.floor(Math.random() * extraPool.length)];
+        if (!optionsList.some(o => o.word.toLowerCase() === randExtra.toLowerCase())) {
+          optionsList.push({
+            id: `opt-extra-${Math.random().toString(36).substring(2, 5)}`,
+            word: randExtra
+          });
+        }
+      }
+
+      // Shuffle options
+      const shuffledOptions = [...optionsList].sort(() => Math.random() - 0.5);
+      setMissingOptions(shuffledOptions);
+    }
   };
 
-  // Start practice session
-  const handleStartSession = () => {
+  const handleStartSession = (mode?: "order" | "blanks") => {
     if (availableVerses.length === 0) return;
+    const chosenMode = mode || gameMode;
+    setGameMode(chosenMode);
     setCurrentVerseIndex(0);
     setSessionXpEarned(0);
     setSessionCorrectCount(0);
     setSessionFinished(false);
     setSessionStarted(true);
-    preparePuzzle(availableVerses[0]);
+    preparePuzzle(availableVerses[0], chosenMode);
   };
 
-  // Move word from bank to selected area
+  // Mode 1 handlers
   const handleSelectWord = (item: WordItem) => {
     if (isEvaluated) return;
     setShuffledWords(prev => prev.filter(w => w.id !== item.id));
     setSelectedWords(prev => [...prev, item]);
   };
 
-  // Move word back from selected area to bank
   const handleDeselectWord = (item: WordItem) => {
     if (isEvaluated) return;
     setSelectedWords(prev => prev.filter(w => w.id !== item.id));
     setShuffledWords(prev => [...prev, item]);
   };
 
-  // Check user's built sentence
+  // Mode 2 handlers: user clicks an option to fill active blank
+  const handleChooseOption = (word: string) => {
+    if (isEvaluated || activeBlankIndex === null) return;
+    setUserAnswers(prev => ({
+      ...prev,
+      [activeBlankIndex]: word
+    }));
+    // Find next unfilled blank automatically
+    const totalBlanks = blankTokens.filter(t => t.isBlank).length;
+    let nextUnfilled: number | null = null;
+    for (let i = 0; i < totalBlanks; i++) {
+      const targetIdx = (activeBlankIndex + 1 + i) % totalBlanks;
+      if (!userAnswers[targetIdx] && targetIdx !== activeBlankIndex) {
+        nextUnfilled = targetIdx;
+        break;
+      }
+    }
+    setActiveBlankIndex(nextUnfilled);
+  };
+
+  const handleClearBlank = (blankIndex: number) => {
+    if (isEvaluated) return;
+    setUserAnswers(prev => {
+      const copy = { ...prev };
+      delete copy[blankIndex];
+      return copy;
+    });
+    setActiveBlankIndex(blankIndex);
+  };
+
+  // Check answer for both modes
   const handleCheckAnswer = () => {
-    if (!currentVerse || selectedWords.length === 0) {
-      setErrorMessage("Nejprve sestav větev z dostupných slov.");
-      return;
+    if (!currentVerse) return;
+
+    let correct = false;
+
+    if (gameMode === "order") {
+      if (selectedWords.length === 0) {
+        setErrorMessage("Nejprve sestav větu z dostupných slov.");
+        return;
+      }
+      setErrorMessage("");
+      const userSentence = selectedWords.map(w => w.word).join(" ");
+      const originalClean = currentVerse.text.replace(/[„“”«»]/g, "").trim();
+      correct = userSentence.trim() === originalClean;
+    } else {
+      // Blanks mode check
+      const totalBlanks = blankTokens.filter(t => t.isBlank).length;
+      const filledCount = Object.keys(userAnswers).length;
+      if (filledCount < totalBlanks) {
+        setErrorMessage("Prosím doplň všechna chybějící slova.");
+        return;
+      }
+      setErrorMessage("");
+
+      // Verify each blank
+      let allCorrect = true;
+      blankTokens.forEach(token => {
+        if (token.isBlank && token.blankIndex !== undefined) {
+          const userWord = userAnswers[token.blankIndex]?.trim() || "";
+          if (userWord.toLowerCase() !== token.originalWord.toLowerCase()) {
+            allCorrect = false;
+          }
+        }
+      });
+      correct = allCorrect;
     }
 
-    setErrorMessage("");
-    const userSentence = selectedWords.map(w => w.word).join(" ");
-    
-    // Normalize punctuation/spaces for comparison if needed, or compare exact tokens
-    const originalClean = currentVerse.text.replace(/[„“”«»]/g, "").trim();
-    const userClean = userSentence.trim();
-
-    const correct = userClean === originalClean;
     setIsEvaluated(true);
     setIsCorrectResult(correct);
 
-    // Record result in VersikContext
     const result = recordPracticeResult(currentVerse.id, correct);
-
     if (correct) {
       setSessionXpEarned(prev => prev + result.xpEarned);
       setSessionCorrectCount(prev => prev + 1);
-    } else {
-      // If incorrect, heart might be decreased
-      if (result.heartsDecreased) {
-        // heart decreased
-      }
     }
   };
 
-  // Move to next verse or finish
   const handleNextVerse = () => {
     const nextIdx = currentVerseIndex + 1;
     if (nextIdx < availableVerses.length) {
       setCurrentVerseIndex(nextIdx);
-      preparePuzzle(availableVerses[nextIdx]);
+      preparePuzzle(availableVerses[nextIdx], gameMode);
     } else {
       setSessionFinished(true);
     }
   };
 
-  // If session hasn't started and we have verses
+  // If session hasn't started
   if (!sessionStarted) {
     return (
       <div className="space-y-8 pb-20 md:pb-8 max-w-3xl mx-auto">
@@ -149,23 +292,52 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
           <div className="space-y-3">
             <span className="bg-emerald-100 text-emerald-800 font-bold px-3 py-1 rounded-full text-xs uppercase tracking-wider inline-block">
-              Herní režim • Skládání veršů
+              Herní zóna • Učení veršů
             </span>
             <h1 className="text-3xl sm:text-4xl font-black text-slate-800 tracking-tight">
-              Procvičování s paměťovou skládačkou
+              Vyber si způsob procvičování
             </h1>
             <p className="text-slate-500 max-w-md mx-auto text-base">
-              Skládej slova biblických veršů ve správném pořadí, procvičuj si paměť a získej cenná XP!
+              Zvol si herní režim a procvičuj své biblické verše interaktivní formou.
             </p>
           </div>
 
           {availableVerses.length > 0 ? (
-            <div className="pt-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4">
               <button
-                onClick={handleStartSession}
-                className="bg-[#58CC02] hover:bg-[#46a302] text-white font-black px-10 py-4 rounded-2xl shadow-[0_4px_0_0_#388E3C] transform active:translate-y-1 transition text-lg inline-flex items-center gap-3"
+                onClick={() => handleStartSession("order")}
+                className="bg-emerald-500 hover:bg-emerald-600 text-white p-6 rounded-2xl shadow-[0_4px_0_0_#047857] transform active:translate-y-1 transition text-left flex flex-col justify-between group"
               >
-                <Sparkles className="w-6 h-6" /> Začít procvičovat ({availableVerses.length} veršů)
+                <div>
+                  <div className="w-10 h-10 rounded-xl bg-emerald-400/40 flex items-center justify-center mb-3">
+                    <Sparkles className="w-6 h-6 text-white" />
+                  </div>
+                  <h3 className="text-lg font-black mb-1">Skládání slov</h3>
+                  <p className="text-xs text-emerald-100 font-medium">
+                    Skládej přeházená slova verše ve správném pořadí.
+                  </p>
+                </div>
+                <div className="mt-4 text-xs font-bold bg-emerald-600 px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit">
+                  Spustit <ArrowRight className="w-3.5 h-3.5" />
+                </div>
+              </button>
+
+              <button
+                onClick={() => handleStartSession("blanks")}
+                className="bg-blue-500 hover:bg-blue-600 text-white p-6 rounded-2xl shadow-[0_4px_0_0_#1d4ed8] transform active:translate-y-1 transition text-left flex flex-col justify-between group"
+              >
+                <div>
+                  <div className="w-10 h-10 rounded-xl bg-blue-400/40 flex items-center justify-center mb-3">
+                    <Layers className="w-6 h-6 text-white" />
+                  </div>
+                  <h3 className="text-lg font-black mb-1">Doplňování slov</h3>
+                  <p className="text-xs text-blue-100 font-medium">
+                    Doplňuj chybějící slova do úplného textu verše.
+                  </p>
+                </div>
+                <div className="mt-4 text-xs font-bold bg-blue-600 px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit">
+                  Spustit <ArrowRight className="w-3.5 h-3.5" />
+                </div>
               </button>
             </div>
           ) : (
@@ -198,7 +370,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
               Procvičování dokončeno!
             </span>
             <h2 className="text-3xl font-black text-slate-800">Skvělá práce!</h2>
-            <p className="text-slate-500">Úspěšně jsi dokončil dnešní procvičování veršů.</p>
+            <p className="text-slate-500">Úspěšně jsi dokončil lekci v režimu {gameMode === "order" ? "Skládání slov" : "Doplňování slov"}.</p>
           </div>
 
           <div className="grid grid-cols-2 gap-4 max-w-sm mx-auto py-4">
@@ -219,10 +391,10 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
           <div className="flex flex-wrap items-center justify-center gap-4 pt-4">
             <button
-              onClick={handleStartSession}
+              onClick={() => setSessionStarted(false)}
               className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-6 py-3.5 rounded-2xl text-sm transition flex items-center gap-2"
             >
-              <RotateCcw className="w-4 h-4" /> Procvičit znovu
+              <RotateCcw className="w-4 h-4" /> Zvolit jiný režim
             </button>
             <button
               onClick={() => setActiveTab("domu")}
@@ -247,9 +419,14 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
           >
             Ukončit
           </button>
-          <span className="text-sm font-bold text-slate-600">
-            Verš {currentVerseIndex + 1} z {availableVerses.length}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-black bg-slate-100 text-slate-700 px-2.5 py-1 rounded-lg">
+              {gameMode === "order" ? "Skládání slov" : "Doplňování slov"}
+            </span>
+            <span className="text-sm font-bold text-slate-600">
+              Verš {currentVerseIndex + 1} z {availableVerses.length}
+            </span>
+          </div>
         </div>
 
         <div className="flex items-center gap-4">
@@ -262,7 +439,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
         </div>
       </div>
 
-      {/* Puzzle Card */}
+      {/* Main Puzzle / Blanks Card */}
       {currentVerse && (
         <div className="bg-white p-6 sm:p-8 rounded-3xl border border-slate-100 shadow-sm space-y-6">
           <div className="space-y-2 text-center">
@@ -270,10 +447,12 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
               {currentVerse.reference} ({currentVerse.translation})
             </span>
             <h2 className="text-xl sm:text-2xl font-black text-slate-800">
-              Slož verš ve správném pořadí
+              {gameMode === "order" ? "Slož verš ve správném pořadí" : "Doplň chybějící slova do verše"}
             </h2>
             <p className="text-xs text-slate-400">
-              Kliknutím na slova v dolní části je přesuneš do věty. Kliknutím ve větě je vrátíš zpět.
+              {gameMode === "order" 
+                ? "Kliknutím na slova v dolní části je přesuneš do věty." 
+                : "Klikni na prázdné místo a zvol správné slovo z nabídky."}
             </p>
           </div>
 
@@ -283,39 +462,124 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
             </div>
           )}
 
-          {/* Selected Words Area (Working Area) */}
-          <div className="min-h-[100px] p-4 bg-slate-50 border-2 border-dashed border-slate-200 rounded-2xl flex flex-wrap gap-2 items-center content-start">
-            {selectedWords.length > 0 ? (
-              selectedWords.map((item) => (
-                <button
-                  key={item.id}
-                  disabled={isEvaluated}
-                  onClick={() => handleDeselectWord(item)}
-                  className="bg-white hover:bg-slate-100 text-slate-800 font-bold px-4 py-2.5 rounded-xl border-2 border-slate-200 shadow-[0_2px_0_0_#cbd5e1] transform active:translate-y-0.5 transition text-sm flex items-center gap-1.5"
-                >
-                  <span>{item.word}</span>
-                </button>
-              ))
-            ) : (
-              <span className="text-slate-400 text-sm italic mx-auto my-auto py-6">
-                Zde se skládá věta... Klikni na slova níže.
-              </span>
-            )}
-          </div>
+          {/* GAME MODE 1: Skládání slov */}
+          {gameMode === "order" && (
+            <>
+              {/* Selected Words Area (Working Area) */}
+              <div className="min-h-[100px] p-4 bg-slate-50 border-2 border-dashed border-slate-200 rounded-2xl flex flex-wrap gap-2 items-center content-start">
+                {selectedWords.length > 0 ? (
+                  selectedWords.map((item) => (
+                    <button
+                      key={item.id}
+                      disabled={isEvaluated}
+                      onClick={() => handleDeselectWord(item)}
+                      className="bg-white hover:bg-slate-100 text-slate-800 font-bold px-4 py-2.5 rounded-xl border-2 border-slate-200 shadow-[0_2px_0_0_#cbd5e1] transform active:translate-y-0.5 transition text-sm flex items-center gap-1.5"
+                    >
+                      <span>{item.word}</span>
+                    </button>
+                  ))
+                ) : (
+                  <span className="text-slate-400 text-sm italic mx-auto my-auto py-6">
+                    Zde se skládá věta... Klikni na slova níže.
+                  </span>
+                )}
+              </div>
 
-          {/* Words Bank */}
-          <div className="p-4 bg-white border border-slate-100 rounded-2xl flex flex-wrap gap-2 items-center justify-center min-h-[90px]">
-            {shuffledWords.map((item) => (
-              <button
-                key={item.id}
-                disabled={isEvaluated}
-                onClick={() => handleSelectWord(item)}
-                className="bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300 text-slate-700 font-bold px-4 py-2.5 rounded-xl border-2 border-slate-200 shadow-[0_2px_0_0_#cbd5e1] transform active:translate-y-0.5 transition text-sm"
-              >
-                {item.word}
-              </button>
-            ))}
-          </div>
+              {/* Words Bank */}
+              <div className="p-4 bg-white border border-slate-100 rounded-2xl flex flex-wrap gap-2 items-center justify-center min-h-[90px]">
+                {shuffledWords.map((item) => (
+                  <button
+                    key={item.id}
+                    disabled={isEvaluated}
+                    onClick={() => handleSelectWord(item)}
+                    className="bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300 text-slate-700 font-bold px-4 py-2.5 rounded-xl border-2 border-slate-200 shadow-[0_2px_0_0_#cbd5e1] transform active:translate-y-0.5 transition text-sm"
+                  >
+                    {item.word}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+
+          {/* GAME MODE 2: Doplňování chybějících slov */}
+          {gameMode === "blanks" && (
+            <div className="space-y-6">
+              {/* Text with interactive blanks */}
+              <div className="p-6 bg-slate-50 border border-slate-200 rounded-3xl flex flex-wrap gap-2.5 items-center text-lg leading-loose font-medium text-slate-800">
+                {blankTokens.map((token, idx) => {
+                  if (!token.isBlank || token.blankIndex === undefined) {
+                    return <span key={token.id}>{token.originalWord}</span>;
+                  }
+
+                  const bIdx = token.blankIndex;
+                  const chosenWord = userAnswers[bIdx];
+                  const isActive = activeBlankIndex === bIdx;
+
+                  let blankStyle = "bg-white border-2 border-dashed border-slate-300 text-slate-400";
+                  if (chosenWord) {
+                    blankStyle = "bg-emerald-50 border-2 border-solid border-emerald-400 text-emerald-800 font-bold";
+                  }
+                  if (isActive) {
+                    blankStyle += " ring-2 ring-blue-500 border-blue-400";
+                  }
+
+                  // If evaluated, show correctness
+                  if (isEvaluated) {
+                    const isTokenCorrect = chosenWord?.trim().toLowerCase() === token.originalWord.toLowerCase();
+                    blankStyle = isTokenCorrect 
+                      ? "bg-emerald-100 border border-emerald-400 text-emerald-900 font-bold" 
+                      : "bg-rose-100 border border-rose-400 text-rose-900 font-bold";
+                  }
+
+                  return (
+                    <button
+                      key={token.id}
+                      disabled={isEvaluated}
+                      onClick={() => setActiveBlankIndex(bIdx)}
+                      className={`px-3 py-1 rounded-xl text-base transition inline-flex items-center gap-1 ${blankStyle}`}
+                    >
+                      <span>{chosenWord || "______"}</span>
+                      {chosenWord && !isEvaluated && (
+                        <span 
+                          onClick={(e) => { e.stopPropagation(); handleClearBlank(bIdx); }}
+                          className="text-xs text-slate-400 hover:text-rose-500 ml-1"
+                        >
+                          ✕
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Options bank */}
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-slate-400 uppercase">
+                  {activeBlankIndex !== null ? "Vyber slovo pro označené prázdné místo:" : "Vyber prázdné místo v textu výše:"}
+                </div>
+                <div className="p-4 bg-white border border-slate-100 rounded-2xl flex flex-wrap gap-2 items-center justify-center min-h-[90px]">
+                  {missingOptions.map((opt) => {
+                    // Check if this option is already used
+                    const isUsed = Object.values(userAnswers).includes(opt.word);
+                    return (
+                      <button
+                        key={opt.id}
+                        disabled={isEvaluated || activeBlankIndex === null}
+                        onClick={() => handleChooseOption(opt.word)}
+                        className={`font-bold px-4 py-2.5 rounded-xl border-2 transition text-sm ${
+                          activeBlankIndex === null
+                            ? "bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed"
+                            : "bg-slate-100 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300 text-slate-700 border-slate-200 shadow-[0_2px_0_0_#cbd5e1] transform active:translate-y-0.5"
+                        }`}
+                      >
+                        {opt.word}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Evaluation Result Banner */}
           {isEvaluated && (
@@ -357,12 +621,18 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
           {/* Action Check Button */}
           {!isEvaluated && (
-            <div className="flex justify-end pt-2">
+            <div className="flex justify-between items-center pt-2">
+              <button
+                onClick={() => setSessionStarted(false)}
+                className="text-sm font-bold text-slate-500 hover:text-slate-800"
+              >
+                Změnit herní režim
+              </button>
               <button
                 onClick={handleCheckAnswer}
-                disabled={selectedWords.length === 0}
+                disabled={gameMode === "order" ? selectedWords.length === 0 : Object.keys(userAnswers).length === 0}
                 className={`font-black px-8 py-3.5 rounded-2xl text-white text-sm transition flex items-center gap-2 ${
-                  selectedWords.length > 0
+                  (gameMode === "order" ? selectedWords.length > 0 : Object.keys(userAnswers).length > 0)
                     ? "bg-[#58CC02] hover:bg-[#46a302] shadow-[0_4px_0_0_#388E3C] transform active:translate-y-1"
                     : "bg-slate-200 text-slate-400 cursor-not-allowed"
                 }`}
