@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect } from "react";
 import { useVersik } from "@/context/VersikContext";
 import { Verse } from "@/types/versik";
 import { 
@@ -11,14 +11,14 @@ import {
   Award, 
   Heart, 
   Zap, 
-  Flame, 
-  AlertTriangle,
-  Check,
-  Bookmark,
+  ListOrdered,
+  Eye,
   Layers,
+  Check,
   HelpCircle,
-  RefreshCw,
-  ListOrdered
+  Clock,
+  Flame,
+  ShieldAlert
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -48,8 +48,8 @@ interface QuizOption {
 export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) => void }) {
   const { verses, profile, recordPracticeResult, refillHearts } = useVersik();
 
-  // Mode selection: "order" (Skládání slov) | "blanks" (Doplňování chybějících slov) | "quiz" (Kvíz biblických odkazů)
-  const [gameMode, setGameMode] = useState<"order" | "blanks" | "quiz">("order");
+  // Mode selection: "order" (Skládání slov) | "blanks" (Doplňování chybějících slov) | "quiz" (Kvíz biblických odkazů) | "vanishing" (Mizející text)
+  const [gameMode, setGameMode] = useState<"order" | "blanks" | "quiz" | "vanishing">("order");
 
   // Active verse being practiced
   const [currentVerseIndex, setCurrentVerseIndex] = useState(0);
@@ -74,7 +74,16 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
   const [quizOptions, setQuizOptions] = useState<QuizOption[]>([]);
   const [selectedQuizReference, setSelectedQuizReference] = useState<string | null>(null);
 
-  // Common evaluation state
+  // --- Mode 4: Mizející text state ---
+  // Fáze: 1 = Přečti si verš, 2 = Mizící slova (úrovně skrytí: 25%, 50%, 75%), 3 = Vybav si verš, 4 = Sebehodnocení
+  const [vanishingPhase, setVanishingPhase] = useState<1 | 2 | 3 | 4>(1);
+  const [vanishingLevelIndex, setVanishingLevelIndex] = useState<number>(0); // 0 = 25%, 1 = 50%, 2 = 75%
+  const [vanishingHiddenSet, setVanishingHiddenSet] = useState<Set<number>>(new Set());
+  const [vanishingTokens, setVanishingTokens] = useState<{ id: string; word: string; isHidden: boolean }[]>([]);
+  const [vanishingRating, setVanishingRating] = useState<number | null>(null);
+  const [vanishingRecorded, setVanishingRecorded] = useState<boolean>(false);
+
+  // Common evaluation state (for order, blanks, quiz)
   const [isEvaluated, setIsEvaluated] = useState(false);
   const [isCorrectResult, setIsCorrectResult] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
@@ -86,7 +95,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
   const hasNoHearts = profile.hearts <= 0;
 
   // Prepare puzzle based on current game mode
-  const preparePuzzle = (verse: Verse, mode: "order" | "blanks" | "quiz") => {
+  const preparePuzzle = (verse: Verse, mode: "order" | "blanks" | "quiz" | "vanishing") => {
     if (!verse || !verse.text) return;
 
     setIsEvaluated(false);
@@ -173,18 +182,11 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       const shuffledOptions = [...optionsList].sort(() => Math.random() - 0.5);
       setMissingOptions(shuffledOptions);
     } else if (mode === "quiz") {
-      // 1. Zobraz text aktuálního biblického verše bez jeho reference.
-      // 2. Nabídni čtyři různé biblické odkazy jako odpovědi.
-      // 3. Pouze jedna možnost musí odpovídat skutečné referenci z knihovny.
-      // 4. Ostatní možnosti vybírej z jiných dostupných veršů v knihovně.
-      // 5. Zabraň duplicitním možnostem.
-      // 6. Pokud knihovna obsahuje méně než čtyři vhodné verše, bezpečně ošetři nedostatek možností.
       setSelectedQuizReference(null);
 
       const correctRef = verse.reference;
       const otherVerses = availableVerses.filter(v => v.id !== verse.id);
       
-      // Shuffle other verses and pick up to 3 distinct references
       const shuffledOthers = [...otherVerses].sort(() => Math.random() - 0.5);
       const uniqueOtherRefs: string[] = [];
       for (const ov of shuffledOthers) {
@@ -194,7 +196,6 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
         if (uniqueOtherRefs.length >= 3) break;
       }
 
-      // Build options array (correctRef + uniqueOtherRefs)
       const optionsArray: QuizOption[] = [
         { id: `opt-correct-${Math.random()}`, reference: correctRef, isCorrect: true },
         ...uniqueOtherRefs.map((ref, i) => ({
@@ -204,13 +205,44 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
         }))
       ];
 
-      // Shuffle final options
       const shuffledQuizOpts = optionsArray.sort(() => Math.random() - 0.5);
       setQuizOptions(shuffledQuizOpts);
+    } else if (mode === "vanishing") {
+      setVanishingPhase(1);
+      setVanishingLevelIndex(0);
+      setVanishingRating(null);
+      setVanishingRecorded(false);
+      prepareVanishingLevels(verse, 0);
     }
   };
 
-  const handleStartSession = (mode?: "order" | "blanks" | "quiz") => {
+  const prepareVanishingLevels = (verse: Verse, levelIdx: number) => {
+    const rawTokens = verse.text.replace(/[„“”«»]/g, "").trim().split(/\s+/);
+    const totalWords = rawTokens.length;
+    
+    // Percentages for levels: level 0 = ~25%, level 1 = ~50%, level 2 = ~75%
+    const percentages = [0.25, 0.50, 0.75];
+    const targetPct = percentages[levelIdx] || 0.25;
+    let countToHide = Math.round(totalWords * targetPct);
+    if (countToHide < 1 && totalWords > 0) countToHide = 1;
+    if (countToHide >= totalWords) countToHide = Math.max(1, totalWords - 1);
+
+    const hiddenIndices = new Set<number>();
+    while (hiddenIndices.size < countToHide && hiddenIndices.size < totalWords) {
+      const randIdx = Math.floor(Math.random() * totalWords);
+      hiddenIndices.add(randIdx);
+    }
+
+    setVanishingHiddenSet(hiddenIndices);
+    const tokens = rawTokens.map((word, idx) => ({
+      id: `v-token-${idx}`,
+      word,
+      isHidden: hiddenIndices.has(idx)
+    }));
+    setVanishingTokens(tokens);
+  };
+
+  const handleStartSession = (mode?: "order" | "blanks" | "quiz" | "vanishing") => {
     if (availableVerses.length === 0) return;
     if (profile.hearts <= 0) return;
     const chosenMode = mode || gameMode;
@@ -271,7 +303,54 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     setSelectedQuizReference(ref);
   };
 
-  // Check answer for all modes
+  // Mode 4 (Vanishing text) handlers
+  const handleVanishingNextLevelOrPhase = () => {
+    if (vanishingPhase === 1) {
+      // Move to Phase 2 (Mizící slova), start at level index 0 (25%)
+      setVanishingPhase(2);
+      setVanishingLevelIndex(0);
+      if (currentVerse) prepareVanishingLevels(currentVerse, 0);
+    } else if (vanishingPhase === 2) {
+      // We are in Phase 2 with disappearing words. User can advance levels or move to Phase 3
+      if (vanishingLevelIndex < 2) {
+        const nextLvl = vanishingLevelIndex + 1;
+        setVanishingLevelIndex(nextLvl);
+        if (currentVerse) prepareVanishingLevels(currentVerse, nextLvl);
+      } else {
+        // Finished 75% level, move to Phase 3 (Vybav si verš)
+        setVanishingPhase(3);
+      }
+    } else if (vanishingPhase === 3) {
+      // Move to Phase 4 (Sebehodnocení)
+      setVanishingPhase(4);
+    }
+  };
+
+  const handleVanishingSelectRating = (ratingScore: number, xpValue: number) => {
+    if (vanishingRecorded || !currentVerse) return;
+    setVanishingRating(ratingScore);
+    setVanishingRecorded(true);
+
+    // Record practice result in context (passing customXp, isCorrect = ratingScore >= 2 or similar, but let's treat rating 2,3,4 as successful completion)
+    const isSuccess = ratingScore > 1;
+    const result = recordPracticeResult(currentVerse.id, isSuccess, xpValue);
+    setSessionXpEarned(prev => prev + result.xpEarned);
+    if (isSuccess) {
+      setSessionCorrectCount(prev => prev + 1);
+    }
+  };
+
+  const handleVanishingNextVerse = () => {
+    const nextIdx = currentVerseIndex + 1;
+    if (nextIdx < availableVerses.length) {
+      setCurrentVerseIndex(nextIdx);
+      preparePuzzle(availableVerses[nextIdx], "vanishing");
+    } else {
+      setSessionFinished(true);
+    }
+  };
+
+  // Check answer for standard modes (order, blanks, quiz)
   const handleCheckAnswer = () => {
     if (!currentVerse || isEvaluated || profile.hearts <= 0) return;
 
@@ -350,7 +429,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
             </span>
             <h2 className="text-3xl font-black text-slate-800">Došla ti srdíčka!</h2>
             <p className="text-slate-500 max-w-md mx-auto text-sm">
-              Pro pokračování v procvičování musíš nejprve doplnit svá srdíčka. Srdíčka se ti automaticky plní nebo je můžeš doplnit hned teď.
+              Pro pokračování v procvičování v tomto režimu musíš nejprve doplnit svá srdíčka. Srdíčka se ti automaticky plní nebo je můžeš doplnit hned teď.
             </p>
           </div>
 
@@ -376,7 +455,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
   // If session hasn't started
   if (!sessionStarted) {
     return (
-      <div className="space-y-8 pb-20 md:pb-8 max-w-3xl mx-auto">
+      <div className="space-y-8 pb-20 md:pb-8 max-w-4xl mx-auto">
         <div className="bg-white p-8 sm:p-10 rounded-3xl border border-slate-100 shadow-sm text-center space-y-6">
           <div className="w-20 h-20 bg-emerald-50 text-emerald-600 rounded-3xl mx-auto flex items-center justify-center border-2 border-emerald-200 shadow-inner">
             <BookOpen className="w-10 h-10" />
@@ -398,7 +477,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
             <div className="bg-rose-50 border border-rose-200 text-rose-800 p-4 rounded-2xl text-sm flex items-center justify-between gap-4">
               <div className="flex items-center gap-2 font-bold text-left">
                 <Heart className="w-5 h-5 fill-rose-500 text-rose-500 shrink-0" />
-                <span>Nemáš žádná srdíčka. Pro spuštění lekce je doplň.</span>
+                <span>Nemáš žádná srdíčka. Pro spuštění standardních lekcí je doplň. (Mizející text lze hrát i bez srdíček).</span>
               </div>
               <button
                 onClick={() => refillHearts(5)}
@@ -410,7 +489,8 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
           )}
 
           {availableVerses.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-4">
+              {/* Režim 1: Skládání slov */}
               <button
                 disabled={hasNoHearts}
                 onClick={() => handleStartSession("order")}
@@ -434,6 +514,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                 </div>
               </button>
 
+              {/* Režim 2: Doplňování slov */}
               <button
                 disabled={hasNoHearts}
                 onClick={() => handleStartSession("blanks")}
@@ -457,6 +538,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                 </div>
               </button>
 
+              {/* Režim 3: Kvíz odkazů */}
               <button
                 disabled={hasNoHearts || availableVerses.length < 4}
                 onClick={() => handleStartSession("quiz")}
@@ -481,6 +563,25 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                   Spustit <ArrowRight className="w-3.5 h-3.5" />
                 </div>
               </button>
+
+              {/* Režim 4: Mizející text (Nový) */}
+              <button
+                onClick={() => handleStartSession("vanishing")}
+                className="p-6 rounded-2xl text-left flex flex-col justify-between group transition bg-amber-500 hover:bg-amber-600 text-white shadow-[0_4px_0_0_#b45309] transform active:translate-y-1"
+              >
+                <div>
+                  <div className="w-10 h-10 rounded-xl flex items-center justify-center mb-3 bg-amber-400/40 text-white">
+                    <Eye className="w-6 h-6" />
+                  </div>
+                  <h3 className="text-base font-black mb-1">Mizející text</h3>
+                  <p className="text-xs font-medium text-amber-100">
+                    Zapamatuj si verš. Postupně z něj mizí slova, až ho vybavíš zpaměti.
+                  </p>
+                </div>
+                <div className="mt-4 text-xs font-bold px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit bg-amber-700 text-white">
+                  Spustit <ArrowRight className="w-3.5 h-3.5" />
+                </div>
+              </button>
             </div>
           ) : (
             <div className="space-y-4 pt-2">
@@ -500,7 +601,14 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
   // If session is finished
   if (sessionFinished) {
-    const modeTitle = gameMode === "order" ? "Skládání slov" : gameMode === "blanks" ? "Doplňování slov" : "Kvíz biblických odkazů";
+    const modeTitle = gameMode === "order" 
+      ? "Skládání slov" 
+      : gameMode === "blanks" 
+      ? "Doplňování slov" 
+      : gameMode === "quiz" 
+      ? "Kvíz biblických odkazů" 
+      : "Mizející text";
+
     return (
       <div className="space-y-8 pb-20 md:pb-8 max-w-2xl mx-auto">
         <div className="bg-white p-8 sm:p-12 rounded-3xl border border-slate-100 shadow-sm text-center space-y-6">
@@ -525,7 +633,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
             </div>
 
             <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100">
-              <span className="text-xs text-slate-400 font-bold uppercase">Správně</span>
+              <span className="text-xs text-slate-400 font-bold uppercase">Dokončeno</span>
               <div className="text-2xl font-black text-emerald-600 mt-1 flex items-center justify-center gap-1">
                 <CheckCircle2 className="w-5 h-5" /> {sessionCorrectCount}/{availableVerses.length}
               </div>
@@ -551,7 +659,13 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     );
   }
 
-  const modeBadgeText = gameMode === "order" ? "Skládání slov" : gameMode === "blanks" ? "Doplňování slov" : "Kvíz biblických odkazů";
+  const modeBadgeText = gameMode === "order" 
+    ? "Skládání slov" 
+    : gameMode === "blanks" 
+    ? "Doplňování slov" 
+    : gameMode === "quiz" 
+    ? "Kvíz odkazů" 
+    : "Mizející text";
 
   return (
     <div className="space-y-6 pb-20 md:pb-8 max-w-3xl mx-auto">
@@ -584,7 +698,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
         </div>
       </div>
 
-      {/* Main Puzzle / Blanks / Quiz Card */}
+      {/* Main Puzzle / Blanks / Quiz / Vanishing Card */}
       {currentVerse && (
         <div className="bg-white p-6 sm:p-8 rounded-3xl border border-slate-100 shadow-sm space-y-6">
           <div className="space-y-2 text-center">
@@ -602,11 +716,20 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
               {gameMode === "order" && "Slož verš ve správném pořadí"}
               {gameMode === "blanks" && "Doplň chybějící slova do verše"}
               {gameMode === "quiz" && "Kterému verši patří tento odkaz?"}
+              {gameMode === "vanishing" && (
+                vanishingPhase === 1 ? "1. Fáze: Přečti si verš" :
+                vanishingPhase === 2 ? `2. Fáze: Mizící slova (${vanishingLevelIndex === 0 ? "25%" : vanishingLevelIndex === 1 ? "50%" : "75%"} skryto)` :
+                vanishingPhase === 3 ? "3. Fáze: Vybav si verš" : "4. Fáze: Sebehodnocení"
+              )}
             </h2>
             <p className="text-xs text-slate-400">
               {gameMode === "order" && "Kliknutím na slova v dolní části je přesuneš do věty."}
               {gameMode === "blanks" && "Klikni na prázdné místo a zvol správné slovo z nabídky."}
               {gameMode === "quiz" && "Přečti si verš níže a vyber správný biblický odkaz z možností."}
+              {gameMode === "vanishing" && vanishingPhase === 1 && "Zapamatuj si celý biblický verš včetně odkazu."}
+              {gameMode === "vanishing" && vanishingPhase === 2 && "Z verše postupně mizí slova. Můžeš si verš připomenout."}
+              {gameMode === "vanishing" && vanishingPhase === 3 && "Zkus si celý verš vybavit zpaměti."}
+              {gameMode === "vanishing" && vanishingPhase === 4 && "Ohodnoť, jak se ti podařilo verš vybavit."}
             </p>
           </div>
 
@@ -789,7 +912,176 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
             </div>
           )}
 
-          {/* Evaluation Result Banner */}
+          {/* GAME MODE 4: Mizející text (Vanishing text) */}
+          {gameMode === "vanishing" && (
+            <div className="space-y-6">
+              {/* Progress Indicator of Vanishing Phases */}
+              <div className="flex items-center justify-center gap-2 pb-2">
+                {[
+                  { phase: 1, label: "1. Přečíst" },
+                  { phase: 2, label: "2. Mizení" },
+                  { phase: 3, label: "3. Vybavit" },
+                  { phase: 4, label: "4. Hodnocení" }
+                ].map((item) => {
+                  const isActive = vanishingPhase === item.phase;
+                  const isPassed = vanishingPhase > item.phase;
+                  return (
+                    <div 
+                      key={item.phase}
+                      className={`px-3 py-1 rounded-full text-xs font-bold transition flex items-center gap-1 ${
+                        isActive 
+                          ? "bg-amber-500 text-white shadow-sm" 
+                          : isPassed 
+                          ? "bg-amber-100 text-amber-800" 
+                          : "bg-slate-100 text-slate-400"
+                      }`}
+                    >
+                      <span>{item.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Fáze 1: Přečti si verš */}
+              {vanishingPhase === 1 && (
+                <div className="p-8 bg-amber-50/60 border border-amber-200 rounded-3xl text-center space-y-4">
+                  <span className="text-xs font-black uppercase tracking-wider text-amber-700 bg-amber-100 px-3 py-1 rounded-full">
+                    {currentVerse.reference}
+                  </span>
+                  <p className="text-2xl sm:text-3xl font-black text-slate-800 font-serif leading-relaxed">
+                    „{currentVerse.text}“
+                  </p>
+                  <p className="text-xs text-slate-500 italic pt-2">
+                    Přečti si verš v klidu a snaž se si jej zapamatovat.
+                  </p>
+                </div>
+              )}
+
+              {/* Fáze 2: Mizící slova */}
+              {vanishingPhase === 2 && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between text-xs font-bold text-slate-500 px-1">
+                    <span>Úroveň mizení: {vanishingLevelIndex === 0 ? "25% slov" : vanishingLevelIndex === 1 ? "50% slov" : "75% slov"}</span>
+                    <span>Krok {vanishingLevelIndex + 1} ze 3</span>
+                  </div>
+
+                  <div className="p-6 sm:p-8 bg-slate-50 border border-slate-200 rounded-3xl flex flex-wrap gap-2.5 items-center justify-center text-lg leading-loose font-medium text-slate-800">
+                    {vanishingTokens.map((tok) => {
+                      if (tok.isHidden) {
+                        return (
+                          <span 
+                            key={tok.id} 
+                            className="px-3 py-1 bg-slate-200 text-slate-400 rounded-xl tracking-widest select-none font-mono"
+                          >
+                            ••••
+                          </span>
+                        );
+                      }
+                      return (
+                        <span key={tok.id} className="text-slate-800 font-bold px-1">
+                          {tok.word}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Fáze 3: Vybav si verš */}
+              {vanishingPhase === 3 && (
+                <div className="p-8 bg-slate-900 text-white rounded-3xl text-center space-y-4 shadow-inner">
+                  <div className="w-12 h-12 bg-amber-500 text-white rounded-2xl mx-auto flex items-center justify-center font-black">
+                    ?
+                  </div>
+                  <h3 className="text-xl font-black">Vybav si verš zpaměti</h3>
+                  <p className="text-sm text-slate-300 max-w-md mx-auto font-serif tracking-wide">
+                    {currentVerse.reference}
+                  </p>
+                  <p className="text-xs text-amber-400 font-medium pt-2">
+                    Zkus si nahlas odříkat celý verš. Až budeš připraven, pokračuj na sebehodnocení.
+                  </p>
+                </div>
+              )}
+
+              {/* Fáze 4: Sebehodnocení */}
+              {vanishingPhase === 4 && (
+                <div className="space-y-6">
+                  <div className="p-6 bg-amber-50/50 border border-amber-200 rounded-3xl text-center space-y-2">
+                    <span className="text-xs font-bold text-amber-700 uppercase">Odpověď</span>
+                    <h3 className="text-xl font-black text-slate-800">{currentVerse.reference}</h3>
+                    <p className="text-base text-slate-600 font-serif">„{currentVerse.text}“</p>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div className="text-xs font-bold text-slate-400 uppercase text-center">
+                      Jak se ti podařilo verš vybavit zpaměti?
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {[
+                        { score: 1, xp: 0, title: "Vůbec jsem si nevzpomněl", desc: "0 XP", color: "border-rose-200 hover:bg-rose-50 text-rose-800" },
+                        { score: 2, xp: 3, title: "Vzpomněl jsem si jen na část", desc: "+3 XP", color: "border-amber-200 hover:bg-amber-50 text-amber-800" },
+                        { score: 3, xp: 7, title: "Většinu verše jsem si vybavil", desc: "+7 XP", color: "border-blue-200 hover:bg-blue-50 text-blue-800" },
+                        { score: 4, xp: 10, title: "Zvládl jsem celý verš", desc: "+10 XP", color: "border-emerald-200 hover:bg-emerald-50 text-emerald-800" }
+                      ].map((opt) => {
+                        const isSelected = vanishingRating === opt.score;
+                        return (
+                          <button
+                            key={opt.score}
+                            disabled={vanishingRecorded}
+                            onClick={() => handleVanishingSelectRating(opt.score, opt.xp)}
+                            className={`p-4 rounded-2xl border-2 text-left transition flex flex-col justify-between gap-2 ${opt.color} ${
+                              isSelected ? "ring-2 ring-offset-2 ring-amber-500 font-bold bg-white shadow-md" : "bg-white"
+                            }`}
+                          >
+                            <div className="font-bold text-sm">{opt.title}</div>
+                            <div className="text-xs font-black opacity-75">{opt.desc}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {vanishingRecorded && (
+                    <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 p-4 rounded-2xl text-center space-y-2 animate-in fade-in">
+                      <div className="font-black text-base flex items-center justify-center gap-1">
+                        <CheckCircle2 className="w-5 h-5 text-emerald-600" /> Výsledek byl zaznamenán!
+                      </div>
+                      <p className="text-xs text-slate-600">Bodové ohodnocení bylo přičteno do tvého profilu.</p>
+                      <button
+                        onClick={handleVanishingNextVerse}
+                        className="mt-2 bg-[#58CC02] hover:bg-[#46a302] text-white font-black px-6 py-3 rounded-xl text-sm shadow inline-flex items-center gap-2"
+                      >
+                        Další verš <ArrowRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Navigation buttons for Vanishing mode */}
+              {vanishingPhase < 4 && (
+                <div className="flex justify-between items-center pt-2">
+                  <button
+                    onClick={() => setSessionStarted(false)}
+                    className="text-sm font-bold text-slate-500 hover:text-slate-800"
+                  >
+                    Ukončit režim
+                  </button>
+                  <button
+                    onClick={handleVanishingNextLevelOrPhase}
+                    className="bg-amber-500 hover:bg-amber-600 text-white font-black px-8 py-3.5 rounded-2xl shadow-[0_4px_0_0_#b45309] transform active:translate-y-1 transition text-sm flex items-center gap-2"
+                  >
+                    {vanishingPhase === 1 ? "Začít mizet slova" :
+                     vanishingPhase === 2 && vanishingLevelIndex < 2 ? "Zvýšit obtížnost (více mizení)" :
+                     vanishingPhase === 2 ? "Vybavit zpaměti" : "Už si vzpomínám"} <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Evaluation Result Banner (for standard modes) */}
           {isEvaluated && (
             <div className={`p-5 rounded-2xl border flex flex-col sm:flex-row items-center justify-between gap-4 animate-in fade-in zoom-in duration-200 ${
               isCorrectResult 
@@ -827,8 +1119,8 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
             </div>
           )}
 
-          {/* Action Check Button */}
-          {!isEvaluated && (
+          {/* Action Check Button (for standard modes) */}
+          {!isEvaluated && gameMode !== "vanishing" && (
             <div className="flex justify-between items-center pt-2">
               <button
                 onClick={() => setSessionStarted(false)}
