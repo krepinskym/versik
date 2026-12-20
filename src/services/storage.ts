@@ -156,7 +156,10 @@ export function saveLocalState(state: VersikState): boolean {
  */
 export function calculateUpdatedStreak(currentStreak: number, currentMaxStreak: number, lastActiveDate: string | null): { newStreak: number; newMaxStreak: number; todayStr: string } {
   const today = new Date();
-  const todayStr = today.toISOString().split("T")[0]; // YYYY-MM-DD
+  const year = today.getFullYear();
+  const month = String(today.getMonth() + 1).padStart(2, "0");
+  const day = String(today.getDate()).padStart(2, "0");
+  const todayStr = `${year}-${month}-${day}`;
 
   let newStreak = currentStreak;
   if (!lastActiveDate) {
@@ -166,7 +169,10 @@ export function calculateUpdatedStreak(currentStreak: number, currentMaxStreak: 
   } else {
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
-    const yesterdayStr = yesterday.toISOString().split("T")[0];
+    const yYear = yesterday.getFullYear();
+    const yMonth = String(yesterday.getMonth() + 1).padStart(2, "0");
+    const yDay = String(yesterday.getDate()).padStart(2, "0");
+    const yesterdayStr = `${yYear}-${yMonth}-${yDay}`;
 
     if (lastActiveDate === yesterdayStr) {
       newStreak = currentStreak + 1;
