@@ -1,11 +1,11 @@
-import { Verse, UserProfile, VersikState } from "@/types/versik";
+import { Verse, UserProfile, VersikState, DailyActivityItem, GameModeStats } from "@/types/versik";
 import { DEFAULT_PROFILE, DEFAULT_VERSES } from "@/data/defaultVerses";
 
 const STORAGE_KEY = "versik_app_state_v1";
-const CURRENT_VERSION = 1;
+const CURRENT_VERSION = 2;
 
 /**
- * Validates and repairs user profile data from raw storage
+ * Validates and repairs user profile data from raw storage, supporting migration from v1 to v2
  */
 export function sanitizeProfile(raw: unknown): UserProfile {
   if (!raw || typeof raw !== "object") {
@@ -19,18 +19,50 @@ export function sanitizeProfile(raw: unknown): UserProfile {
   const maxHearts = 5;
   const xp = typeof p.xp === "number" && !isNaN(p.xp) ? Math.max(0, Math.floor(p.xp)) : 0;
   const streak = typeof p.streak === "number" && !isNaN(p.streak) ? Math.max(0, Math.floor(p.streak)) : 0;
+  const maxStreakRaw = typeof p.maxStreak === "number" && !isNaN(p.maxStreak) ? Math.max(0, Math.floor(p.maxStreak)) : streak;
+  const maxStreak = Math.max(streak, maxStreakRaw);
+
   const lastActiveDate = typeof p.lastActiveDate === "string" ? p.lastActiveDate : null;
   const lastHeartRefillAt = typeof p.lastHeartRefillAt === "string" ? p.lastHeartRefillAt : null;
   const updatedAt = typeof p.updatedAt === "string" ? p.updatedAt : new Date().toISOString();
+
+  // Sanitize dailyActivity
+  const dailyActivity: Record<string, DailyActivityItem> = {};
+  if (p.dailyActivity && typeof p.dailyActivity === "object") {
+    for (const [dateKey, val] of Object.entries(p.dailyActivity)) {
+      if (val && typeof val === "object") {
+        const item = val as Partial<DailyActivityItem>;
+        dailyActivity[dateKey] = {
+          date: typeof item.date === "string" ? item.date : dateKey,
+          practicesCount: typeof item.practicesCount === "number" && !isNaN(item.practicesCount) ? Math.max(0, Math.floor(item.practicesCount)) : 0,
+          correctCount: typeof item.correctCount === "number" && !isNaN(item.correctCount) ? Math.max(0, Math.floor(item.correctCount)) : 0,
+          mistakesCount: typeof item.mistakesCount === "number" && !isNaN(item.mistakesCount) ? Math.max(0, Math.floor(item.mistakesCount)) : 0,
+          xpEarned: typeof item.xpEarned === "number" && !isNaN(item.xpEarned) ? Math.max(0, Math.floor(item.xpEarned)) : 0,
+        };
+      }
+    }
+  }
+
+  // Sanitize gameModeStats
+  const gm = p.gameModeStats as Partial<GameModeStats> | undefined;
+  const gameModeStats: GameModeStats = {
+    order: gm && typeof gm.order === "number" && !isNaN(gm.order) ? Math.max(0, Math.floor(gm.order)) : 0,
+    blanks: gm && typeof gm.blanks === "number" && !isNaN(gm.blanks) ? Math.max(0, Math.floor(gm.blanks)) : 0,
+    quiz: gm && typeof gm.quiz === "number" && !isNaN(gm.quiz) ? Math.max(0, Math.floor(gm.quiz)) : 0,
+    vanishing: gm && typeof gm.vanishing === "number" && !isNaN(gm.vanishing) ? Math.max(0, Math.floor(gm.vanishing)) : 0,
+  };
 
   return {
     hearts,
     maxHearts,
     xp,
     streak,
+    maxStreak,
     lastActiveDate,
     lastHeartRefillAt,
     updatedAt,
+    dailyActivity,
+    gameModeStats,
   };
 }
 
@@ -72,7 +104,7 @@ export function sanitizeVerses(raw: unknown): Verse[] {
 }
 
 /**
- * Load full state from localStorage with corruption protection
+ * Load full state from localStorage with migration and corruption protection
  */
 export function loadLocalState(): VersikState {
   try {
@@ -116,29 +148,29 @@ export function saveLocalState(state: VersikState): boolean {
 }
 
 /**
- * Calculate streak update based on today's date
+ * Calculate streak update based on today's date and return new streak + max streak update
  */
-export function calculateUpdatedStreak(currentStreak: number, lastActiveDate: string | null): { newStreak: number; todayStr: string } {
+export function calculateUpdatedStreak(currentStreak: number, currentMaxStreak: number, lastActiveDate: string | null): { newStreak: number; newMaxStreak: number; todayStr: string } {
   const today = new Date();
   const todayStr = today.toISOString().split("T")[0]; // YYYY-MM-DD
 
+  let newStreak = currentStreak;
   if (!lastActiveDate) {
-    return { newStreak: 1, todayStr };
+    newStreak = 1;
+  } else if (lastActiveDate === todayStr) {
+    newStreak = currentStreak > 0 ? currentStreak : 1;
+  } else {
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const yesterdayStr = yesterday.toISOString().split("T")[0];
+
+    if (lastActiveDate === yesterdayStr) {
+      newStreak = currentStreak + 1;
+    } else {
+      newStreak = 1;
+    }
   }
 
-  if (lastActiveDate === todayStr) {
-    return { newStreak: currentStreak > 0 ? currentStreak : 1, todayStr };
-  }
-
-  // Check if yesterday
-  const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const yesterdayStr = yesterday.toISOString().split("T")[0];
-
-  if (lastActiveDate === yesterdayStr) {
-    return { newStreak: currentStreak + 1, todayStr };
-  }
-
-  // Broken streak
-  return { newStreak: 1, todayStr };
+  const newMaxStreak = Math.max(currentMaxStreak, newStreak);
+  return { newStreak, newMaxStreak, todayStr };
 }

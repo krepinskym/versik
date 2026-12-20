@@ -46,7 +46,7 @@ interface QuizOption {
 }
 
 export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) => void }) {
-  const { verses, profile, recordPracticeResult, refillHearts } = useVersik();
+  const { verses, profile, recordPracticeResult, recordVanishingAssessment, refillHearts } = useVersik();
 
   // Mode selection: "order" (Skládání slov) | "blanks" (Doplňování chybějících slov) | "quiz" (Kvíz biblických odkazů) | "vanishing" (Mizející text)
   const [gameMode, setGameMode] = useState<"order" | "blanks" | "quiz" | "vanishing">("order");
@@ -331,9 +331,8 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     setVanishingRating(ratingScore);
     setVanishingRecorded(true);
 
-    // Record practice result in context (passing customXp, isCorrect = ratingScore >= 2 or similar, but let's treat rating 2,3,4 as successful completion)
     const isSuccess = ratingScore > 1;
-    const result = recordPracticeResult(currentVerse.id, isSuccess, xpValue);
+    const result = recordVanishingAssessment(currentVerse.id, ratingScore, xpValue);
     setSessionXpEarned(prev => prev + result.xpEarned);
     if (isSuccess) {
       setSessionCorrectCount(prev => prev + 1);
@@ -355,8 +354,10 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     if (!currentVerse || isEvaluated || profile.hearts <= 0) return;
 
     let correct = false;
+    let modeKey: "order" | "blanks" | "quiz" = "order";
 
     if (gameMode === "order") {
+      modeKey = "order";
       if (selectedWords.length === 0) {
         setErrorMessage("Nejprve sestav větu z dostupných slov.");
         return;
@@ -366,6 +367,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       const originalClean = currentVerse.text.replace(/[„“”«»]/g, "").trim();
       correct = userSentence.trim() === originalClean;
     } else if (gameMode === "blanks") {
+      modeKey = "blanks";
       const totalBlanks = blankTokens.filter(t => t.isBlank).length;
       const filledCount = Object.keys(userAnswers).length;
       if (filledCount < totalBlanks) {
@@ -385,6 +387,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       });
       correct = allCorrect;
     } else if (gameMode === "quiz") {
+      modeKey = "quiz";
       if (!selectedQuizReference) {
         setErrorMessage("Vyberte prosím jednu z možností odkazu.");
         return;
@@ -396,7 +399,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     setIsEvaluated(true);
     setIsCorrectResult(correct);
 
-    const result = recordPracticeResult(currentVerse.id, correct);
+    const result = recordPracticeResult(currentVerse.id, correct, undefined, modeKey);
     if (correct) {
       setSessionXpEarned(prev => prev + result.xpEarned);
       setSessionCorrectCount(prev => prev + 1);

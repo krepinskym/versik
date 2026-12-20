@@ -11,14 +11,32 @@ export interface Verse {
   createdAt?: string;
 }
 
+export interface DailyActivityItem {
+  date: string; // YYYY-MM-DD
+  practicesCount: number;
+  correctCount: number;
+  mistakesCount: number;
+  xpEarned: number;
+}
+
+export interface GameModeStats {
+  order: number;
+  blanks: number;
+  quiz: number;
+  vanishing: number;
+}
+
 export interface UserProfile {
   hearts: number; // výchozí 5
   maxHearts: number; // 5
   xp: number; // výchozí 0
   streak: number; // aktuální série dní
+  maxStreak: number; // nejdelší dosažená denní série
   lastActiveDate: string | null; // datum YYYY-MM-DD
   lastHeartRefillAt: string | null; // čas pro regeneraci srdíček
   updatedAt: string;
+  dailyActivity: Record<string, DailyActivityItem>; // key: YYYY-MM-DD
+  gameModeStats: GameModeStats;
 }
 
 export interface VersikState {

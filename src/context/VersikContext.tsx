@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from "react";
-import { Verse, UserProfile, VersikState } from "@/types/versik";
+import { Verse, UserProfile, VersikState, DailyActivityItem, GameModeStats } from "@/types/versik";
 import { DEFAULT_PROFILE, DEFAULT_VERSES } from "@/data/defaultVerses";
 import {
   loadLocalState,
@@ -12,6 +12,13 @@ export interface NewVerseInput {
   text: string;
   translation?: string;
   category?: string;
+}
+
+export interface RecordPracticeOptions {
+  verseId: string;
+  isCorrect: boolean;
+  customXp?: number;
+  gameMode?: keyof GameModeStats;
 }
 
 export interface VersikContextValue {
@@ -28,8 +35,14 @@ export interface VersikContextValue {
   recordPracticeResult: (
     verseId: string,
     isCorrect: boolean,
-    customXp?: number
+    customXp?: number,
+    gameMode?: keyof GameModeStats
   ) => { heartsDecreased: boolean; xpEarned: number; newMasteryLevel: number };
+  recordVanishingAssessment: (
+    verseId: string,
+    score: number,
+    xpEarned: number
+  ) => { xpEarned: number; newMasteryLevel: number };
   // Hearts & XP & Streak
   useHeart: () => boolean;
   refillHearts: (amount?: number) => void;
@@ -59,11 +72,12 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // Touch streak when app loads or activity happens
   const touchStreak = useCallback(() => {
     setState((prev) => {
-      const { newStreak, todayStr } = calculateUpdatedStreak(
+      const { newStreak, newMaxStreak, todayStr } = calculateUpdatedStreak(
         prev.profile.streak,
+        prev.profile.maxStreak,
         prev.profile.lastActiveDate
       );
-      if (prev.profile.lastActiveDate === todayStr && prev.profile.streak === newStreak) {
+      if (prev.profile.lastActiveDate === todayStr && prev.profile.streak === newStreak && prev.profile.maxStreak === newMaxStreak) {
         return prev;
       }
       return {
@@ -71,6 +85,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         profile: {
           ...prev.profile,
           streak: newStreak,
+          maxStreak: newMaxStreak,
           lastActiveDate: todayStr,
           updatedAt: new Date().toISOString(),
         },
@@ -176,22 +191,72 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }));
   }, []);
 
-  // Record practice outcome for a specific verse
+  // Helper to update daily activity and game mode stats in state builder
+  const updateProfileActivityAndStats = (
+    profile: UserProfile,
+    isCorrect: boolean,
+    calculatedXp: number,
+    gameMode?: keyof GameModeStats
+  ): UserProfile => {
+    const { newStreak, newMaxStreak, todayStr } = calculateUpdatedStreak(
+      profile.streak,
+      profile.maxStreak,
+      profile.lastActiveDate
+    );
+
+    // Update daily activity for todayStr
+    const existingDay = profile.dailyActivity[todayStr] || {
+      date: todayStr,
+      practicesCount: 0,
+      correctCount: 0,
+      mistakesCount: 0,
+      xpEarned: 0,
+    };
+
+    const updatedDay: DailyActivityItem = {
+      ...existingDay,
+      practicesCount: existingDay.practicesCount + 1,
+      correctCount: existingDay.correctCount + (isCorrect ? 1 : 0),
+      mistakesCount: existingDay.mistakesCount + (isCorrect ? 0 : 1),
+      xpEarned: existingDay.xpEarned + calculatedXp,
+    };
+
+    const newDailyActivity = {
+      ...profile.dailyActivity,
+      [todayStr]: updatedDay,
+    };
+
+    // Update game mode stats if provided
+    const newGameModeStats: GameModeStats = { ...profile.gameModeStats };
+    if (gameMode && newGameModeStats[gameMode] !== undefined) {
+      newGameModeStats[gameMode] += 1;
+    }
+
+    return {
+      ...profile,
+      streak: newStreak,
+      maxStreak: newMaxStreak,
+      lastActiveDate: todayStr,
+      dailyActivity: newDailyActivity,
+      gameModeStats: newGameModeStats,
+      updatedAt: new Date().toISOString(),
+    };
+  };
+
+  // Record practice outcome for a specific verse (standard modes)
   const recordPracticeResult = useCallback(
-    (verseId: string, isCorrect: boolean, customXp?: number) => {
+    (
+      verseId: string,
+      isCorrect: boolean,
+      customXp?: number,
+      gameMode?: keyof GameModeStats
+    ) => {
       const nowIso = new Date().toISOString();
       let heartsDecreased = false;
       let calculatedXp = 0;
       let targetMastery = 1;
 
       setState((prev) => {
-        // Calculate streak update
-        const { newStreak, todayStr } = calculateUpdatedStreak(
-          prev.profile.streak,
-          prev.profile.lastActiveDate
-        );
-
-        // Calculate hearts and XP
         let newHearts = prev.profile.hearts;
         if (!isCorrect) {
           if (newHearts > 0) {
@@ -211,13 +276,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           const newCorrect = verse.correctCount + (isCorrect ? 1 : 0);
           const newMistakes = verse.mistakesCount + (isCorrect ? 0 : 1);
 
-          // Mastery level algorithm:
-          // Level 1: 0-1 correct
-          // Level 2: 2-3 correct
-          // Level 3: 4-6 correct
-          // Level 4: 7-9 correct
-          // Level 5: 10+ correct
-          // When mistake occurs, mastery doesn't drop drastically, but caps progression
           let mastery = verse.masteryLevel;
           if (isCorrect) {
             if (newCorrect >= 10) mastery = 5;
@@ -226,7 +284,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             else if (newCorrect >= 2) mastery = Math.max(mastery, 2);
             else mastery = Math.max(mastery, 1);
           } else {
-            // Optional gentle degradation if mistakes pile up
             if (newMistakes > newCorrect * 2 && mastery > 1) {
               mastery = Math.max(1, mastery - 1);
             }
@@ -242,16 +299,22 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           };
         });
 
+        const updatedProfileRaw = {
+          ...prev.profile,
+          hearts: newHearts,
+          xp: newXp,
+        };
+
+        const updatedProfile = updateProfileActivityAndStats(
+          updatedProfileRaw,
+          isCorrect,
+          calculatedXp,
+          gameMode
+        );
+
         return {
           ...prev,
-          profile: {
-            ...prev.profile,
-            hearts: newHearts,
-            xp: newXp,
-            streak: newStreak,
-            lastActiveDate: todayStr,
-            updatedAt: nowIso,
-          },
+          profile: updatedProfile,
           verses: updatedVerses,
         };
       });
@@ -261,12 +324,75 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     []
   );
 
+  // Safe method for Vanishing text or self-assessment without hearts deduction
+  const recordVanishingAssessment = useCallback(
+    (verseId: string, score: number, xpEarned: number) => {
+      const nowIso = new Date().toISOString();
+      const isCorrect = score > 1; // score 2,3,4 considered successful practice
+      let targetMastery = 1;
+
+      setState((prev) => {
+        const newXp = prev.profile.xp + xpEarned;
+
+        const updatedVerses = prev.verses.map((verse) => {
+          if (verse.id !== verseId) return verse;
+
+          const newCorrect = verse.correctCount + (isCorrect ? 1 : 0);
+          const newMistakes = verse.mistakesCount + (isCorrect ? 0 : 1);
+
+          let mastery = verse.masteryLevel;
+          if (isCorrect) {
+            if (newCorrect >= 10) mastery = 5;
+            else if (newCorrect >= 7) mastery = Math.max(mastery, 4);
+            else if (newCorrect >= 4) mastery = Math.max(mastery, 3);
+            else if (newCorrect >= 2) mastery = Math.max(mastery, 2);
+            else mastery = Math.max(mastery, 1);
+          } else {
+            if (newMistakes > newCorrect * 2 && mastery > 1) {
+              mastery = Math.max(1, mastery - 1);
+            }
+          }
+          targetMastery = mastery;
+
+          return {
+            ...verse,
+            masteryLevel: mastery,
+            correctCount: newCorrect,
+            mistakesCount: newMistakes,
+            lastPracticedAt: nowIso,
+          };
+        });
+
+        const updatedProfileRaw = {
+          ...prev.profile,
+          xp: newXp,
+        };
+
+        const updatedProfile = updateProfileActivityAndStats(
+          updatedProfileRaw,
+          isCorrect,
+          xpEarned,
+          "vanishing"
+        );
+
+        return {
+          ...prev,
+          profile: updatedProfile,
+          verses: updatedVerses,
+        };
+      });
+
+      return { xpEarned, newMasteryLevel: targetMastery };
+    },
+    []
+  );
+
   // Reset to initial factory defaults
   const resetToDefaults = useCallback(() => {
     const fresh: VersikState = {
       profile: { ...DEFAULT_PROFILE, updatedAt: new Date().toISOString() },
       verses: [...DEFAULT_VERSES],
-      version: 1,
+      version: 2,
     };
     setState(fresh);
   }, []);
@@ -277,7 +403,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const header = "Reference;Text;Překlad;Kategorie;Úroveň;Správně;Chybně\n";
     const rows = state.verses
       .map((v) => {
-        // Escape quotes and semicolons in text
         const safeRef = `"${v.reference.replace(/"/g, '""')}"`;
         const safeText = `"${v.text.replace(/"/g, '""')}"`;
         const safeTrans = `"${v.translation.replace(/"/g, '""')}"`;
@@ -299,12 +424,10 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const errors: string[] = [];
     const newVerses: Verse[] = [];
 
-    // Check if line 0 is a header
     const startIndex = lines[0].toLowerCase().includes("reference") || lines[0].toLowerCase().includes("text") ? 1 : 0;
 
     for (let i = startIndex; i < lines.length; i++) {
       const line = lines[i];
-      // Split by semicolon (ignoring semicolons inside quotes)
       const parts: string[] = [];
       let current = "";
       let inQuotes = false;
@@ -372,6 +495,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       deleteVerse,
       getVerseById,
       recordPracticeResult,
+      recordVanishingAssessment,
       useHeart,
       refillHearts,
       addXp,
@@ -390,6 +514,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       deleteVerse,
       getVerseById,
       recordPracticeResult,
+      recordVanishingAssessment,
       useHeart,
       refillHearts,
       addXp,
