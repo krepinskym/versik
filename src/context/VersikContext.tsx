@@ -1,4 +1,6 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from "react";
+import { User } from "@supabase/supabase-js";
+import { supabase, isSupabaseConfigured } from "@/integrations/supabase/client";
 import { Verse, UserProfile, VersikState, DailyActivityItem, GameModeStats } from "@/types/versik";
 import { DEFAULT_PROFILE, DEFAULT_VERSES } from "@/data/defaultVerses";
 import {
@@ -14,18 +16,17 @@ export interface NewVerseInput {
   category?: string;
 }
 
-export interface RecordPracticeOptions {
-  verseId: string;
-  isCorrect: boolean;
-  customXp?: number;
-  gameMode?: keyof GameModeStats;
-}
-
 export interface VersikContextValue {
   verses: Verse[];
   profile: UserProfile;
   isInitialized: boolean;
   syncStatus: "local" | "syncing" | "synced" | "error";
+  // Auth state
+  user: User | null;
+  authLoading: boolean;
+  isSupabaseConfigured: boolean;
+  signOut: () => Promise<void>;
+  refreshProfile: () => Promise<void>;
   // Verse management
   addVerse: (input: NewVerseInput) => Verse;
   updateVerse: (id: string, updates: Partial<Verse>) => void;
@@ -60,6 +61,121 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [state, setState] = useState<VersikState>(() => loadLocalState());
   const [isInitialized, setIsInitialized] = useState(false);
   const [syncStatus, setSyncStatus] = useState<"local" | "syncing" | "synced" | "error">("local");
+  
+  // Auth states
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+
+  // Initialize Supabase auth session & listener
+  useEffect(() => {
+    let isMounted = true;
+
+    async function initAuth() {
+      try {
+        const { data: { session }, error } = await supabase.auth.getSession();
+        if (error) {
+          console.error("Error getting session:", error.message);
+        }
+        if (isMounted) {
+          setUser(session?.user ?? null);
+          if (session?.user) {
+            await ensureAndLoadProfile(session.user);
+          }
+        }
+      } catch (err) {
+        console.error("Auth init exception:", err);
+      } finally {
+        if (isMounted) {
+          setAuthLoading(false);
+        }
+      }
+    }
+
+    initAuth();
+
+    const { data: authListener } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (isMounted) {
+        const currentUser = session?.user ?? null;
+        setUser(currentUser);
+        setAuthLoading(false);
+
+        if (event === "SIGNED_IN" && currentUser) {
+          await ensureAndLoadProfile(currentUser);
+        } else if (event === "SIGNED_OUT") {
+          // Keep local state intact as per requirement ("Odhlášení nesmí smazat lokální data.")
+          setSyncStatus("local");
+        }
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      authListener.subscription.unsubscribe();
+    };
+  }, []);
+
+  // Ensure profile exists in Supabase table "profiles" or fetch it
+  async function ensureAndLoadProfile(authUser: User) {
+    try {
+      setSyncStatus("syncing");
+      const { data: existingProfile, error: fetchError } = await supabase
+        .from("profiles")
+        .select("*")
+        .eq("id", authUser.id)
+        .maybeSingle();
+
+      if (fetchError) {
+        console.error("Error fetching profile from Supabase:", fetchError.message);
+        setSyncStatus("error");
+        return;
+      }
+
+      if (!existingProfile) {
+        // Create profile in Supabase with default values
+        const defaultDisplayName = authUser.email ? authUser.email.split("@")[0] : "Veršík Uživatel";
+        const newDbProfile = {
+          id: authUser.id,
+          email: authUser.email,
+          display_name: defaultDisplayName,
+          hearts: state.profile.hearts,
+          max_hearts: state.profile.maxHearts,
+          xp: state.profile.xp,
+          streak: state.profile.streak,
+          max_streak: state.profile.maxStreak,
+          last_active_date: state.profile.lastActiveDate,
+          updated_at: new Date().toISOString(),
+        };
+
+        const { error: insertError } = await supabase
+          .from("profiles")
+          .insert([newDbProfile]);
+
+        if (insertError) {
+          console.error("Error creating profile in Supabase:", insertError.message);
+          setSyncStatus("error");
+        } else {
+          setSyncStatus("synced");
+        }
+      } else {
+        // Profile exists - we can optionally sync profile stats or keep local session in sync
+        setSyncStatus("synced");
+      }
+    } catch (err) {
+      console.error("Profile sync exception:", err);
+      setSyncStatus("error");
+    }
+  }
+
+  const refreshProfile = async () => {
+    if (!user) return;
+    await ensureAndLoadProfile(user);
+  };
+
+  const signOut = async () => {
+    await supabase.auth.signOut();
+    setUser(null);
+    setSyncStatus("local");
+  };
 
   // Save changes to localStorage whenever state changes
   useEffect(() => {
@@ -204,7 +320,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       profile.lastActiveDate
     );
 
-    // Update daily activity for todayStr
     const existingDay = profile.dailyActivity[todayStr] || {
       date: todayStr,
       practicesCount: 0,
@@ -226,7 +341,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       [todayStr]: updatedDay,
     };
 
-    // Update game mode stats if provided
     const newGameModeStats: GameModeStats = { ...profile.gameModeStats };
     if (gameMode && newGameModeStats[gameMode] !== undefined) {
       newGameModeStats[gameMode] += 1;
@@ -269,7 +383,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
         const newXp = prev.profile.xp + calculatedXp;
 
-        // Update target verse
         const updatedVerses = prev.verses.map((verse) => {
           if (verse.id !== verseId) return verse;
 
@@ -328,7 +441,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const recordVanishingAssessment = useCallback(
     (verseId: string, score: number, xpEarned: number) => {
       const nowIso = new Date().toISOString();
-      const isCorrect = score > 1; // score 2,3,4 considered successful practice
+      const isCorrect = score > 1;
       let targetMastery = 1;
 
       setState((prev) => {
@@ -490,6 +603,11 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       profile: state.profile,
       isInitialized,
       syncStatus,
+      user,
+      authLoading,
+      isSupabaseConfigured,
+      signOut,
+      refreshProfile,
       addVerse,
       updateVerse,
       deleteVerse,
@@ -509,6 +627,10 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       state.profile,
       isInitialized,
       syncStatus,
+      user,
+      authLoading,
+      signOut,
+      refreshProfile,
       addVerse,
       updateVerse,
       deleteVerse,
