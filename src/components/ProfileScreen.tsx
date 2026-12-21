@@ -1,42 +1,29 @@
 import React, { useState } from "react";
 import { useVersik } from "@/context/VersikContext";
 import { supabase } from "@/integrations/supabase/client";
-import { 
-  User, 
-  Mail, 
-  Lock, 
-  Eye, 
-  EyeOff, 
-  LogOut, 
-  CheckCircle2, 
-  AlertCircle, 
-  Sparkles, 
-  ShieldCheck,
-  Flame,
-  Heart,
-  Award,
-  Loader2
-} from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { User, LogOut, Mail, Lock, Eye, EyeOff, Sparkles, Heart, Zap, Flame, ShieldAlert, CheckCircle2 } from "lucide-react";
 
 export function ProfileScreen() {
-  const { user, authLoading, profile, signOut, refreshProfile } = useVersik();
+  const { user, authLoading, signOut, profile, refreshProfile } = useVersik();
 
-  const [mode, setMode] = useState<"login" | "register">("login");
+  // Auth form state
+  const [isSignUp, setIsSignUp] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   // Translate Supabase error messages to friendly Czech
   const translateAuthError = (message: string): string => {
     const lower = message.toLowerCase();
     if (lower.includes("invalid login credentials")) {
-      return "Neplatný e-mail nebo heslo. Zkontrolujte prosím své údaje.";
+      return "Neplatný e-mail nebo heslo.";
     }
     if (lower.includes("user already registered")) {
       return "Tento e-mail je již registrován. Zkuste se přihlásit.";
@@ -44,72 +31,67 @@ export function ProfileScreen() {
     if (lower.includes("password should be at least")) {
       return "Heslo musí mít alespoň 6 znaků.";
     }
-    if (lower.includes("email rate limit")) {
-      return "Příliš mnoho požadavků. Zkuste to prosím za chvíli.";
+    if (lower.includes("email not confirmed")) {
+      return "E-mail nebyl dosud potvrzen. Zkontrolujte prosím svou schránku.";
     }
-    if (lower.includes("invalid email")) {
-      return "Zadejte platnou e-mailovou adresu.";
+    if (lower.includes("rate limit") || lower.includes("too many requests")) {
+      return "Příliš mnoho pokusů. Zkuste to prosím za chvíli.";
     }
-    return `Chyba ověření: ${message}`;
+    return message;
   };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMsg(null);
-    setSuccessMsg(null);
+    setErrorMessage(null);
+    setInfoMessage(null);
 
-    if (!email.trim() || !password.trim()) {
-      setErrorMsg("Vyplňte prosím e-mail i heslo.");
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
+      setErrorMessage("Vyplňte prosím e-mail a heslo.");
       return;
     }
 
-    if (mode === "register") {
-      if (password !== confirmPassword) {
-        setErrorMsg("Zadaná hesla se neshodují.");
-        return;
-      }
-      if (password.length < 6) {
-        setErrorMsg("Heslo musí mít alespoň 6 znaků.");
-        return;
-      }
+    if (isSignUp && password !== confirmPassword) {
+      setErrorMessage("Zadaná hesla se neshodují.");
+      return;
     }
 
     setLoading(true);
 
     try {
-      const callbackUrl = new URL("/", window.location.origin).href;
-
-      if (mode === "register") {
+      if (isSignUp) {
+        const callbackUrl = new URL("/", window.location.origin).href;
         const { data, error } = await supabase.auth.signUp({
-          email: email.trim(),
+          email: trimmedEmail,
           password,
           options: {
             emailRedirectTo: callbackUrl,
-            data: {
-              first_name: email.split("@")[0],
-            }
-          }
+          },
         });
 
-        if (error) throw error;
-
-        // Check if session was immediately established or email confirmation is required
-        if (data.session) {
-          setSuccessMsg("Registrace proběhla úspěšně a jste přihlášeni!");
+        if (error) {
+          setErrorMessage(translateAuthError(error.message));
         } else {
-          setSuccessMsg("Registrace byla úspěšná! Zkontrolujte svůj e-mail pro potvrzení účtu, poté se můžete přihlásit.");
+          if (data.session) {
+            setInfoMessage("Registrace proběhla úspěšně a jste přihlášeni!");
+          } else {
+            setInfoMessage("Registrace byla úspěšná! Zkontrolujte prosím svůj e-mail pro potvrzení účtu, nebo se rovnou přihlaste, pokud je potvrzení vypnuto.");
+          }
         }
       } else {
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
+        const { error } = await supabase.auth.signInWithPassword({
+          email: trimmedEmail,
           password,
         });
 
-        if (error) throw error;
-        setSuccessMsg("Úspěšně přihlášeni!");
+        if (error) {
+          setErrorMessage(translateAuthError(error.message));
+        } else {
+          setInfoMessage("Přihlášení proběhlo úspěšně!");
+        }
       }
     } catch (err: any) {
-      setErrorMsg(translateAuthError(err.message || String(err)));
+      setErrorMessage(translateAuthError(err?.message || "Neočekávaná chyba při přihlášení."));
     } finally {
       setLoading(false);
     }
@@ -118,238 +100,223 @@ export function ProfileScreen() {
   if (authLoading) {
     return (
       <div className="flex items-center justify-center min-h-[50vh]">
-        <Loader2 className="w-8 h-8 animate-spin text-emerald-500" />
-      </div>
-    );
-  }
-
-  // --- LOGGED IN VIEW ---
-  if (user) {
-    return (
-      <div className="max-w-2xl mx-auto space-y-6 pb-12">
-        <div className="bg-white p-6 sm:p-8 rounded-3xl border border-slate-100 shadow-sm space-y-6">
-          <div className="flex items-center gap-4">
-            <div className="w-16 h-16 rounded-2xl bg-emerald-500 text-white flex items-center justify-center font-black text-2xl shadow-[0_4px_0_0_#047857]">
-              {user.email ? user.email.substring(0, 2).toUpperCase() : "V"}
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs uppercase tracking-wider font-extrabold text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
-                  Přihlášený účet
-                </span>
-                <ShieldCheck className="w-5 h-5 text-emerald-500" />
-              </div>
-              <h2 className="text-xl sm:text-2xl font-black text-slate-800 mt-1">{user.email}</h2>
-              <p className="text-xs text-slate-400">ID: {user.id}</p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-4 border-t border-slate-100">
-            <div className="bg-slate-50 p-4 rounded-2xl text-center border border-slate-100">
-              <div className="flex items-center justify-center gap-1 text-rose-500 mb-1">
-                <Heart className="w-4 h-4 fill-rose-500" />
-                <span className="font-black text-lg">{profile.hearts}</span>
-              </div>
-              <span className="text-xs text-slate-500 font-medium">Srdíčka</span>
-            </div>
-
-            <div className="bg-slate-50 p-4 rounded-2xl text-center border border-slate-100">
-              <div className="flex items-center justify-center gap-1 text-amber-500 mb-1">
-                <Zap className="w-4 h-4 fill-amber-500" />
-                <span className="font-black text-lg">{profile.xp}</span>
-              </div>
-              <span className="text-xs text-slate-500 font-medium">XP bodů</span>
-            </div>
-
-            <div className="bg-slate-50 p-4 rounded-2xl text-center border border-slate-100">
-              <div className="flex items-center justify-center gap-1 text-orange-500 mb-1">
-                <Flame className="w-4 h-4 fill-orange-500" />
-                <span className="font-black text-lg">{profile.streak}</span>
-              </div>
-              <span className="text-xs text-slate-500 font-medium">Série dnů</span>
-            </div>
-
-            <div className="bg-slate-50 p-4 rounded-2xl text-center border border-slate-100">
-              <div className="flex items-center justify-center gap-1 text-emerald-500 mb-1">
-                <Award className="w-4 h-4" />
-                <span className="font-black text-lg">{profile.maxStreak}</span>
-              </div>
-              <span className="text-xs text-slate-500 font-medium">Max. série</span>
-            </div>
-          </div>
-
-          <div className="pt-4 flex flex-col sm:flex-row gap-3">
-            <Button
-              variant="outline"
-              onClick={refreshProfile}
-              className="flex-1 rounded-2xl h-12 font-bold border-slate-200 hover:bg-slate-50"
-            >
-              Obnovit profil
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={signOut}
-              className="flex-1 rounded-2xl h-12 font-bold bg-rose-500 hover:bg-rose-600 text-white shadow-[0_3px_0_0_#9F1239]"
-            >
-              <LogOut className="w-4 h-4 mr-2" />
-              Odhlásit se
-            </Button>
-          </div>
-        </div>
-
-        <div className="bg-emerald-50 border border-emerald-200 rounded-3xl p-6 text-emerald-900 flex items-start gap-4">
-          <Sparkles className="w-6 h-6 text-emerald-600 shrink-0 mt-0.5" />
-          <div className="text-sm space-y-1">
-            <h4 className="font-bold text-emerald-900">Synchronizace a lokální data</h4>
-            <p className="text-emerald-700">
-              Váš účet je bezpečně propojen se Supabase. Vaše lokální verše a série zůstávají plně zachovány v zařízení.
-            </p>
-          </div>
+        <div className="flex flex-col items-center gap-4">
+          <div className="w-10 h-10 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
+          <p className="text-slate-500 font-medium">Načítání profilu...</p>
         </div>
       </div>
     );
   }
 
-  // --- LOGGED OUT (LOGIN / REGISTER) VIEW ---
   return (
-    <div className="max-w-md mx-auto space-y-6 pb-12">
-      <div className="bg-white p-6 sm:p-8 rounded-3xl border border-slate-100 shadow-sm space-y-6">
-        <div className="text-center space-y-2">
-          <div className="w-12 h-12 bg-emerald-50 text-emerald-600 rounded-2xl mx-auto flex items-center justify-center border-2 border-emerald-200 shadow-inner">
-            <User className="w-6 h-6" />
-          </div>
-          <h2 className="text-2xl font-black text-slate-800">
-            {mode === "login" ? "Vítejte zpět ve Veršíku" : "Vytvořte si účet"}
-          </h2>
-          <p className="text-sm text-slate-500">
-            {mode === "login" 
-              ? "Přihlaste se ke svému účtu a sledujte svůj pokrok" 
-              : "Zaregistrujte se a začněte ukládat svůj pokrok"}
-          </p>
+    <div className="max-w-2xl mx-auto space-y-8 pb-16">
+      {/* Header */}
+      <div className="text-center space-y-2">
+        <div className="w-16 h-16 bg-emerald-50 text-emerald-600 rounded-3xl mx-auto flex items-center justify-center border-2 border-emerald-200 shadow-inner">
+          <User className="w-8 h-8" />
         </div>
-
-        {/* Mode Switcher */}
-        <div className="flex bg-slate-100 p-1.5 rounded-2xl">
-          <button
-            type="button"
-            onClick={() => { setMode("login"); setErrorMsg(null); setSuccessMsg(null); }}
-            className={`flex-1 py-2.5 rounded-xl font-bold text-sm transition ${
-              mode === "login" 
-                ? "bg-white text-slate-800 shadow-sm" 
-                : "text-slate-500 hover:text-slate-800"
-            }`}
-          >
-            Přihlášení
-          </button>
-          <button
-            type="button"
-            onClick={() => { setMode("register"); setErrorMsg(null); setSuccessMsg(null); }}
-            className={`flex-1 py-2.5 rounded-xl font-bold text-sm transition ${
-              mode === "register" 
-                ? "bg-white text-slate-800 shadow-sm" 
-                : "text-slate-500 hover:text-slate-800"
-            }`}
-          >
-            Registrace
-          </button>
-        </div>
-
-        {errorMsg && (
-          <div className="bg-rose-50 border border-rose-200 text-rose-700 p-4 rounded-2xl text-sm flex items-start gap-3">
-            <AlertCircle className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-
-        {successMsg && (
-          <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 p-4 rounded-2xl text-sm flex items-start gap-3">
-            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-            <span>{successMsg}</span>
-          </div>
-        )}
-
-        <form onSubmit={handleAuthSubmit} className="space-y-4">
-          <div className="space-y-2">
-            <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">E-mail</label>
-            <div className="relative">
-              <Mail className="w-5 h-5 text-slate-400 absolute left-3.5 top-3.5" />
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="vas@email.cz"
-                className="w-full bg-slate-50 border-2 border-slate-200 focus:border-emerald-500 focus:bg-white rounded-2xl pl-11 pr-4 py-3 text-slate-800 font-medium outline-none transition"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">Heslo</label>
-            <div className="relative">
-              <Lock className="w-5 h-5 text-slate-400 absolute left-3.5 top-3.5" />
-              <input
-                type={showPassword ? "text" : "password"}
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full bg-slate-50 border-2 border-slate-200 focus:border-emerald-500 focus:bg-white rounded-2xl pl-11 pr-12 py-3 text-slate-800 font-medium outline-none transition"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3.5 top-3.5 text-slate-400 hover:text-slate-600 transition"
-                tabIndex={-1}
-              >
-                {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-              </button>
-            </div>
-          </div>
-
-          {mode === "register" && (
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">Potvrzení hesla</label>
-              <div className="relative">
-                <Lock className="w-5 h-5 text-slate-400 absolute left-3.5 top-3.5" />
-                <input
-                  type={showPassword ? "text" : "password"}
-                  required
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full bg-slate-50 border-2 border-slate-200 focus:border-emerald-500 focus:bg-white rounded-2xl pl-11 pr-4 py-3 text-slate-800 font-medium outline-none transition"
-                />
-              </div>
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full bg-emerald-500 hover:bg-emerald-600 active:translate-y-1 text-white font-bold py-4 rounded-2xl shadow-[0_4px_0_0_#047857] transition flex items-center justify-center gap-2 disabled:opacity-50"
-          >
-            {loading && <Loader2 className="w-5 h-5 animate-spin" />}
-            <span>{mode === "login" ? "Přihlásit se" : "Zaregistrovat se"}</span>
-          </button>
-        </form>
-
-        <div className="text-center pt-2">
-          <button
-            type="button"
-            onClick={() => {
-              setMode(mode === "login" ? "register" : "login");
-              setErrorMsg(null);
-              setSuccessMsg(null);
-            }}
-            className="text-sm font-bold text-emerald-600 hover:text-emerald-700 transition"
-          >
-            {mode === "login" 
-              ? "Nemáte ještě účet? Zaregistrujte se" 
-              : "Již máte účet? Přihlaste se"}
-          </button>
-        </div>
+        <h1 className="text-3xl font-black text-slate-800">Uživatelský profil</h1>
+        <p className="text-slate-500">
+          {user ? "Správa vašeho účtu a synchronizace" : "Přihlaste se nebo si vytvořte účet pro bezpečné zálohování"}
+        </p>
       </div>
+
+      {user ? (
+        /* Logged In View */
+        <div className="space-y-6">
+          <Card className="border-slate-200 shadow-sm rounded-3xl overflow-hidden">
+            <CardHeader className="bg-gradient-to-r from-emerald-500 to-teal-600 text-white p-6">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-emerald-100 text-sm font-medium">Přihlášený účet</p>
+                  <CardTitle className="text-xl font-bold mt-1 text-white">{user.email}</CardTitle>
+                </div>
+                <div className="w-12 h-12 bg-white/20 backdrop-blur-md rounded-2xl flex items-center justify-center text-white">
+                  <CheckCircle2 className="w-6 h-6" />
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="p-6 space-y-6">
+              <div className="grid grid-cols-3 gap-4 text-center">
+                <div className="bg-rose-50 border border-rose-100 p-4 rounded-2xl">
+                  <div className="flex items-center justify-center gap-1 text-rose-600 font-bold mb-1">
+                    <Heart className="w-4 h-4 fill-rose-500 text-rose-500" />
+                    <span>Srdíčka</span>
+                  </div>
+                  <span className="text-2xl font-black text-slate-800">{profile.hearts} / {profile.maxHearts}</span>
+                </div>
+                <div className="bg-amber-50 border border-amber-100 p-4 rounded-2xl">
+                  <div className="flex items-center justify-center gap-1 text-amber-600 font-bold mb-1">
+                    <Zap className="w-4 h-4 fill-amber-500 text-amber-500" />
+                    <span>XP Body</span>
+                  </div>
+                  <span className="text-2xl font-black text-slate-800">{profile.xp}</span>
+                </div>
+                <div className="bg-orange-50 border border-orange-100 p-4 rounded-2xl">
+                  <div className="flex items-center justify-center gap-1 text-orange-600 font-bold mb-1">
+                    <Flame className="w-4 h-4 fill-orange-500 text-orange-500" />
+                    <span>Série</span>
+                  </div>
+                  <span className="text-2xl font-black text-slate-800">{profile.streak} dní</span>
+                </div>
+              </div>
+
+              <div className="bg-slate-50 border border-slate-100 p-4 rounded-2xl flex items-center justify-between text-sm text-slate-600">
+                <span>Stav lokálního úložiště:</span>
+                <span className="font-semibold text-emerald-600 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">Aktivní a plně funkční</span>
+              </div>
+            </CardContent>
+            <CardFooter className="bg-slate-50 p-6 flex flex-col sm:flex-row gap-3 justify-between items-center border-t border-slate-100">
+              <Button
+                variant="outline"
+                onClick={refreshProfile}
+                className="w-full sm:w-auto rounded-xl font-semibold border-slate-200"
+              >
+                Obnovit profil
+              </Button>
+              <Button
+                variant="destructive"
+                onClick={signOut}
+                className="w-full sm:w-auto rounded-xl font-semibold bg-rose-500 hover:bg-rose-600 text-white shadow-[0_3px_0_0_#9F1239]"
+              >
+                <LogOut className="w-4 h-4 mr-2" />
+                Odhlásit se
+              </Button>
+            </CardFooter>
+          </Card>
+        </div>
+      ) : (
+        /* Logged Out View (Login / Register Form) */
+        <Card className="border-slate-200 shadow-sm rounded-3xl overflow-hidden">
+          <div className="flex border-b border-slate-100 bg-slate-50 p-1.5">
+            <button
+              type="button"
+              onClick={() => { setIsSignUp(false); setErrorMessage(null); setInfoMessage(null); }}
+              className={`flex-1 py-3 rounded-2xl font-bold text-sm transition ${
+                !isSignUp
+                  ? "bg-white text-emerald-600 shadow-sm border border-slate-200/60"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              Přihlášení
+            </button>
+            <button
+              type="button"
+              onClick={() => { setIsSignUp(true); setErrorMessage(null); setInfoMessage(null); }}
+              className={`flex-1 py-3 rounded-2xl font-bold text-sm transition ${
+                isSignUp
+                  ? "bg-white text-emerald-600 shadow-sm border border-slate-200/60"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              Registrace
+            </button>
+          </div>
+
+          <CardHeader className="p-6 pb-2">
+            <CardTitle className="text-xl font-bold text-slate-800">
+              {isSignUp ? "Vytvořit nový účet" : "Vítejte zpět"}
+            </CardTitle>
+            <CardDescription>
+              {isSignUp
+                ? "Zadejte svůj e-mail a zvolte si heslo pro registraci."
+                : "Přihlaste se ke svému účtu pro přístup k vašim údajům."}
+            </CardDescription>
+          </CardHeader>
+
+          <CardContent className="p-6 pt-4">
+            <form onSubmit={handleAuthSubmit} className="space-y-4">
+              {errorMessage && (
+                <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-2xl text-sm flex items-start gap-3">
+                  <ShieldAlert className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
+                  <span>{errorMessage}</span>
+                </div>
+              )}
+
+              {infoMessage && (
+                <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 px-4 py-3 rounded-2xl text-sm flex items-start gap-3">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0 mt-0.5" />
+                  <span>{infoMessage}</span>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-600 uppercase tracking-wider">E-mailová adresa</label>
+                <div className="relative">
+                  <Mail className="absolute left-3.5 top-3.5 w-5 h-5 text-slate-400" />
+                  <Input
+                    type="email"
+                    placeholder="vas@email.cz"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                    className="pl-11 h-12 rounded-2xl border-slate-200 bg-slate-50/50 focus:bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-600 uppercase tracking-wider">Heslo</label>
+                <div className="relative">
+                  <Lock className="absolute left-3.5 top-3.5 w-5 h-5 text-slate-400" />
+                  <Input
+                    type={showPassword ? "text" : "password"}
+                    placeholder="••••••••"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    className="pl-11 pr-11 h-12 rounded-2xl border-slate-200 bg-slate-50/50 focus:bg-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-3.5 top-3.5 text-slate-400 hover:text-slate-600 focus:outline-none"
+                  >
+                    {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                  </button>
+                </div>
+              </div>
+
+              {isSignUp && (
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-600 uppercase tracking-wider">Potvrzení hesla</label>
+                  <div className="relative">
+                    <Lock className="absolute left-3.5 top-3.5 w-5 h-5 text-slate-400" />
+                    <Input
+                      type={showPassword ? "text" : "password"}
+                      placeholder="••••••••"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      required
+                      className="pl-11 h-12 rounded-2xl border-slate-200 bg-slate-50/50 focus:bg-white"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <Button
+                type="submit"
+                disabled={loading}
+                className="w-full h-12 rounded-2xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold shadow-[0_4px_0_0_#047857] transform active:translate-y-1 transition mt-2"
+              >
+                {loading ? (
+                  <div className="flex items-center gap-2">
+                    <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                    <span>Zpracovávám...</span>
+                  </div>
+                ) : isSignUp ? (
+                  "Zaregistrovat se"
+                ) : (
+                  "Přihlásit se"
+                )}
+              </Button>
+            </form>
+          </CardContent>
+          <CardFooter className="bg-slate-50 p-6 text-center text-xs text-slate-400 border-t border-slate-100 flex justify-center">
+            <span>Aplikace plně funguje i bez registrace s lokálním ukládáním dat.</span>
+          </CardFooter>
+        </Card>
+      )}
     </div>
   );
 }
