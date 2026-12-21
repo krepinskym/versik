@@ -75,51 +75,135 @@ export function VersesScreen() {
     };
   }, []);
 
-  const handleSpeakVerse = (verse: Verse) => {
-    if (!ttsSupported || !("speechSynthesis" in window)) return;
+  const formatReferenceForSpeech = (ref: string): string => {
+    let spoken = ref.trim();
 
-    // If currently speaking this exact verse, stop it
-    if (speakingVerseId === verse.id) {
-      window.speechSynthesis.cancel();
-      setSpeakingVerseId(null);
-      return;
+    // Replace ordinal abbreviations like "1.", "2.", "3." at start with full words
+    spoken = spoken
+      .replace(/^1\.\s*/, "První ")
+      .replace(/^2\.\s*/, "Druhý ")
+      .replace(/^3\.\s*/, "Třetí ");
+
+    // Handle book name, chapter and verse(s), e.g., "Jan 3:16", "Žalm 23:1", "1. Korintským 13:4"
+    // Pattern matches: [Book] [Chapter]:[Verse(s)] or [Book] [Chapter]:[Verse]-[Verse]
+    const match = spoken.match(/^(.+?)\s+(\d+):(\d+(?:-\d+)?)$/);
+    if (match) {
+      const book = match[1];
+      const chapter = match[2];
+      const versePart = match[3];
+      return `${book}, kapitola ${chapter}, verš ${versePart}`;
     }
 
-    // Cancel any ongoing speech
-    window.speechSynthesis.cancel();
+    // Fallback replacement for any remaining colon if pattern didn't match perfectly
+    spoken = spoken.replace(/:(\d+)/g, ", verš $1");
 
-    const fullText = `${verse.reference}. ${verse.text}`;
-    const utterance = new SpeechSynthesisUtterance(fullText);
-    utterance.rate = 1;
-
-    // Select Czech voice if available
-    const voices = window.speechSynthesis.getVoices();
-    const czechVoice = voices.find(v => v.lang.startsWith("cs") || v.lang.startsWith("CS"));
-    if (czechVoice) {
-      utterance.voice = czechVoice;
-    }
-
-    utterance.onstart = () => {
-      setSpeakingVerseId(verse.id);
-    };
-
-    utterance.onend = () => {
-      setSpeakingVerseId(null);
-    };
-
-    utterance.onerror = () => {
-      setSpeakingVerseId(null);
-    };
-
-    window.speechSynthesis.speak(utterance);
+    return spoken;
   };
 
-  const handleStopSpeech = () => {
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
+  
+const numberToCzech = (num: number): string => {
+  const numbers: Record<number, string> = {
+    0: "nula",
+    1: "jedna",
+    2: "dva",
+    3: "tři",
+    4: "čtyři",
+    5: "pět",
+    6: "šest",
+    7: "sedm",
+    8: "osm",
+    9: "devět",
+    10: "deset",
+    11: "jedenáct",
+    12: "dvanáct",
+    13: "třináct",
+    14: "čtrnáct",
+    15: "patnáct",
+    16: "šestnáct",
+    17: "sedmnáct",
+    18: "osmnáct",
+    19: "devatenáct",
+    20: "dvacet",
+    30: "třicet",
+    40: "čtyřicet",
+    50: "padesát",
+    60: "šedesát",
+    70: "sedmdesát",
+    80: "osmdesát",
+    90: "devadesát",
+    100: "sto",
+  };
+
+  if (numbers[num]) return numbers[num];
+
+  if (num > 20 && num < 100) {
+    const tens = Math.floor(num / 10) * 10;
+    const units = num % 10;
+    return `${numbers[tens]} ${numbers[units]}`;
+  }
+
+  return String(num);
+};
+
+const handleSpeakVerse = (verse: Verse) => {
+  if (!ttsSupported || !("speechSynthesis" in window)) return;
+
+  if (speakingVerseId === verse.id) {
+    window.speechSynthesis.cancel();
+    setSpeakingVerseId(null);
+    return;
+  }
+
+  window.speechSynthesis.cancel();
+
+  const spokenReference = verse.reference
+    .replace(/^(\d+)\.\s*/, (_, number) => {
+      const ordinals: Record<string, string> = {
+        "1": "První",
+        "2": "Druhý",
+        "3": "Třetí",
+      };
+      return `${ordinals[number] ?? number} `;
+    })
+    .replace(/(\d+),\s*(\d+)/g, (_, chapter, verseNumber) => {
+      return `${numberToCzech(Number(chapter))}, ${numberToCzech(Number(verseNumber))}`;
+    });
+
+  const fullText = `${spokenReference}. ${verse.text}`;
+  const utterance = new SpeechSynthesisUtterance(fullText);
+
+  utterance.lang = "cs-CZ";
+  utterance.rate = 1;
+
+  const voices = window.speechSynthesis.getVoices();
+  const czechVoice = voices.find(v => v.lang.toLowerCase().startsWith("cs"));
+
+  if (czechVoice) {
+    utterance.voice = czechVoice;
+  }
+
+  utterance.onstart = () => {
+    setSpeakingVerseId(verse.id);
+  };
+
+  utterance.onend = () => {
     setSpeakingVerseId(null);
   };
+
+  utterance.onerror = () => {
+    setSpeakingVerseId(null);
+  };
+
+  window.speechSynthesis.speak(utterance);
+};
+
+const handleStopSpeech = () => {
+  if (typeof window !== "undefined" && "speechSynthesis" in window) {
+    window.speechSynthesis.cancel();
+  }
+  setSpeakingVerseId(null);
+};
+
 
   // Extract unique categories from verses
   const categories = useMemo(() => {
