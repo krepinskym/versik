@@ -264,7 +264,6 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     const allModes: GameModeType[] = ["order", "blanks", "quiz", "vanishing"];
 
     const initialQueue: QueueItem[] = selected.map((verse, index) => {
-      // Pick a random mode for each verse
       const randomMode = allModes[Math.floor(Math.random() * allModes.length)];
       return {
         id: `q-item-${verse.id}-${index}`,
@@ -359,16 +358,13 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     const isSuccess = ratingScore > 1;
     setTotalAttemptsCompleted(prev => prev + 1);
 
-    // Record result in context (vanishing doesn't deduct hearts)
     const result = recordVanishingAssessment(currentVerse.id, ratingScore, xpValue);
     if (isSuccess) {
       setSessionXpEarned(prev => prev + result.xpEarned);
       setSolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
     } else {
-      // Failed vanishing attempt -> check retry count
       const nextAttemptsCount = currentQueueItem.attemptsCount + 1;
       if (nextAttemptsCount <= 2) {
-        // Retry with simpler mode (blanks or vanishing)
         const retryModes: GameModeType[] = ["blanks", "vanishing"];
         const nextMode = retryModes[Math.floor(Math.random() * retryModes.length)];
 
@@ -380,15 +376,15 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
           isRetry: true
         };
 
+        // Append retry to queue and keep queue state consistent
         setVerseQueue(prev => [...prev.slice(1), retryItem]);
       } else {
-        // Failed after 3 attempts (original + 2 retries) -> mark as unsolved and drop
         setUnsolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
-        setVerseQueue(prev => prev.slice(1));
       }
     }
   };
 
+  // Advance queue after vanishing assessment
   const handleVanishingAdvanceQueue = () => {
     const remaining = verseQueue.slice(1);
     setVerseQueue(remaining);
@@ -448,62 +444,45 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     setIsCorrectResult(correct);
     setTotalAttemptsCompleted(prev => prev + 1);
 
-    // Record result in context (correct or incorrect with heart deduction)
     const result = recordPracticeResult(currentVerse.id, correct, undefined, gameMode);
     if (correct) {
       setSessionXpEarned(prev => prev + result.xpEarned);
       setSolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
-    }
-  };
-
-  const handleNextVerseInQueue = () => {
-    if (profile.hearts <= 0) return;
-
-    const currentItem = currentQueueItem;
-    const isCorrect = isCorrectResult;
-    const remaining = verseQueue.slice(1);
-
-    if (isCorrect || !currentItem) {
-      // Correct answer -> verse is solved, remove from queue
-      setVerseQueue(remaining);
-      if (remaining.length > 0) {
-        setCurrentQueueItem(remaining[0]);
-        preparePuzzleForQueueItem(remaining[0]);
-      } else {
-        setSessionFinished(true);
-      }
     } else {
-      // Incorrect answer -> check attempts count (max 3 total: 0 = orig, 1 = retry 1, 2 = retry 2)
-      const nextAttemptsCount = currentItem.attemptsCount + 1;
-      
+      const nextAttemptsCount = currentQueueItem.attemptsCount + 1;
       if (nextAttemptsCount <= 2) {
-        // Push to end of queue with a simpler mode (blanks or vanishing)
         const retryModes: GameModeType[] = ["blanks", "vanishing"];
         const nextMode = retryModes[Math.floor(Math.random() * retryModes.length)];
 
         const retryItem: QueueItem = {
-          id: `retry-${currentItem.verse.id}-${Date.now()}`,
-          verse: currentItem.verse,
+          id: `retry-${currentVerse.id}-${Date.now()}`,
+          verse: currentVerse,
           attemptsCount: nextAttemptsCount,
           currentMode: nextMode,
           isRetry: true
         };
 
-        const updatedQueue = [...remaining, retryItem];
-        setVerseQueue(updatedQueue);
-        setCurrentQueueItem(updatedQueue[0]);
-        preparePuzzleForQueueItem(updatedQueue[0]);
+        // Append retry to queue
+        setVerseQueue(prev => [...prev.slice(1), retryItem]);
       } else {
-        // Exceeded 3 attempts -> mark as unsolved and drop from queue
-        setUnsolvedVerseIds(prev => new Set(prev).add(currentItem.verse.id));
-        setVerseQueue(remaining);
-        if (remaining.length > 0) {
-          setCurrentQueueItem(remaining[0]);
-          preparePuzzleForQueueItem(remaining[0]);
-        } else {
-          setSessionFinished(true);
-        }
+        setUnsolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
       }
+    }
+  };
+
+  // Advance queue after standard evaluation result banner (correct or incorrect handled cleanly)
+  const handleNextVerseInQueue = () => {
+    if (profile.hearts <= 0) return;
+
+    // Remove current head item from queue cleanly (the retry was already appended to the tail if incorrect)
+    const remaining = verseQueue.slice(1);
+    setVerseQueue(remaining);
+
+    if (remaining.length > 0) {
+      setCurrentQueueItem(remaining[0]);
+      preparePuzzleForQueueItem(remaining[0]);
+    } else {
+      setSessionFinished(true);
     }
   };
 
