@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from "react";
+import React, { useState, useMemo, useRef, useEffect } from "react";
 import { useVersik } from "@/context/VersikContext";
 import { Verse } from "@/types/versik";
 import { 
@@ -18,7 +18,9 @@ import {
   Sparkles, 
   RefreshCw,
   Flame,
-  Check
+  Check,
+  Volume2,
+  Square
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -55,6 +57,69 @@ export function VersesScreen() {
   // CSV Import feedback
   const [importMessage, setImportMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Text-to-Speech (TTS) states & Refs
+  const [speakingVerseId, setSpeakingVerseId] = useState<string | null>(null);
+  const [ttsSupported, setTtsSupported] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setTtsSupported(false);
+    }
+    
+    // Cleanup on unmount: stop speech synthesis when leaving library screen
+    return () => {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const handleSpeakVerse = (verse: Verse) => {
+    if (!ttsSupported || !("speechSynthesis" in window)) return;
+
+    // If currently speaking this exact verse, stop it
+    if (speakingVerseId === verse.id) {
+      window.speechSynthesis.cancel();
+      setSpeakingVerseId(null);
+      return;
+    }
+
+    // Cancel any ongoing speech
+    window.speechSynthesis.cancel();
+
+    const fullText = `${verse.reference}. ${verse.text}`;
+    const utterance = new SpeechSynthesisUtterance(fullText);
+    utterance.rate = 1;
+
+    // Select Czech voice if available
+    const voices = window.speechSynthesis.getVoices();
+    const czechVoice = voices.find(v => v.lang.startsWith("cs") || v.lang.startsWith("CS"));
+    if (czechVoice) {
+      utterance.voice = czechVoice;
+    }
+
+    utterance.onstart = () => {
+      setSpeakingVerseId(verse.id);
+    };
+
+    utterance.onend = () => {
+      setSpeakingVerseId(null);
+    };
+
+    utterance.onerror = () => {
+      setSpeakingVerseId(null);
+    };
+
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const handleStopSpeech = () => {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeakingVerseId(null);
+  };
 
   // Extract unique categories from verses
   const categories = useMemo(() => {
@@ -206,6 +271,15 @@ export function VersesScreen() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {speakingVerseId && (
+            <button
+              onClick={handleStopSpeech}
+              className="flex items-center gap-2 px-4 py-2.5 bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold rounded-2xl text-sm transition animate-pulse"
+            >
+              <Square className="w-4 h-4 fill-rose-600 text-rose-600" /> Zastavit čtení
+            </button>
+          )}
+
           <button
             onClick={handleExport}
             title="Exportovat do CSV"
@@ -363,10 +437,14 @@ export function VersesScreen() {
             if (verse.masteryLevel >= 5) masteryColor = "bg-emerald-100 text-emerald-800 border-emerald-300";
             else if (verse.masteryLevel >= 3) masteryColor = "bg-blue-100 text-blue-800 border-blue-300";
 
+            const isPlaying = speakingVerseId === verse.id;
+
             return (
               <div 
                 key={verse.id} 
-                className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm flex flex-col justify-between relative group hover:shadow-md transition"
+                className={`bg-white p-6 rounded-3xl border shadow-sm flex flex-col justify-between relative group transition ${
+                  isPlaying ? "border-emerald-400 ring-2 ring-emerald-400/20 bg-emerald-50/20" : "border-slate-100 hover:shadow-md"
+                }`}
               >
                 <div className="space-y-4">
                   {/* Top row: Reference & Category */}
@@ -408,6 +486,31 @@ export function VersesScreen() {
                   </div>
 
                   <div className="flex items-center gap-2">
+                    {/* TTS Play / Stop Button */}
+                    <button
+                      onClick={() => handleSpeakVerse(verse)}
+                      disabled={!ttsSupported}
+                      title={!ttsSupported ? "Prohlížeč nepodporuje předčítání" : isPlaying ? "Zastavit čtení" : "Předčíst verš"}
+                      className={`p-2.5 rounded-xl transition flex items-center gap-1.5 font-bold text-xs ${
+                        !ttsSupported 
+                          ? "bg-slate-100 text-slate-300 cursor-not-allowed" 
+                          : isPlaying 
+                            ? "bg-emerald-500 text-white animate-pulse shadow-md" 
+                            : "bg-emerald-50 hover:bg-emerald-100 text-emerald-700"
+                      }`}
+                    >
+                      {isPlaying ? (
+                        <>
+                          <Square className="w-4 h-4 fill-white" />
+                          <span>Čtu...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="w-4 h-4" />
+                        </>
+                      )}
+                    </button>
+
                     <button
                       onClick={() => handleOpenEdit(verse)}
                       title="Upravit verš"

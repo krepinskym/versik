@@ -376,8 +376,8 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
           isRetry: true
         };
 
-        // Append retry to queue and keep queue state consistent
-        setVerseQueue(prev => [...prev.slice(1), retryItem]);
+        // Add retry to the end of queue without premature removal of current item
+        setVerseQueue(prev => [...prev, retryItem]);
       } else {
         setUnsolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
       }
@@ -462,19 +462,18 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
           isRetry: true
         };
 
-        // Append retry to queue
-        setVerseQueue(prev => [...prev.slice(1), retryItem]);
+        // Add retry to the end of queue without premature removal of current item
+        setVerseQueue(prev => [...prev, retryItem]);
       } else {
         setUnsolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
       }
     }
   };
 
-  // Advance queue after standard evaluation result banner (correct or incorrect handled cleanly)
+  // Advance queue after standard evaluation result banner
   const handleNextVerseInQueue = () => {
     if (profile.hearts <= 0) return;
 
-    // Remove current head item from queue cleanly (the retry was already appended to the tail if incorrect)
     const remaining = verseQueue.slice(1);
     setVerseQueue(remaining);
 
@@ -710,32 +709,84 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
   return (
     <div className="space-y-6 pb-20 md:pb-8 max-w-3xl mx-auto">
       {/* Top Header / Progress in adaptive queue */}
-      <div className="flex items-center justify-between bg-white p-4 rounded-3xl border border-slate-100 shadow-sm">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => { setSessionStarted(false); setLessonLengthChoice(null); }}
-            className="text-slate-400 hover:text-slate-700 font-bold text-sm px-3 py-1.5 rounded-xl bg-slate-50"
-          >
-            Ukončit
-          </button>
-          <div className="flex items-center gap-2 flex-wrap">
+      <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-100 shadow-sm space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => { setSessionStarted(false); setLessonLengthChoice(null); }}
+              className="text-slate-400 hover:text-slate-700 font-bold text-sm px-3 py-1.5 rounded-xl bg-slate-50"
+            >
+              Ukončit
+            </button>
             <span className="text-xs font-black bg-slate-100 text-slate-700 px-2.5 py-1 rounded-lg">
               {modeBadgeText}
             </span>
-            <span className="text-sm font-bold text-slate-600">
-              Úloha {totalAttemptsCompleted + 1} (Zbývá ve frontě: {verseQueue.length})
-            </span>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-1 font-black text-rose-500 bg-rose-50 px-3 py-1 rounded-xl border border-rose-200 text-sm">
+              <Heart className="w-4 h-4 fill-rose-500" /> {profile.hearts}/{profile.maxHearts}
+            </div>
+            <div className="flex items-center gap-1 font-black text-yellow-600 bg-yellow-50 px-3 py-1 rounded-xl border border-yellow-200 text-sm">
+              <Zap className="w-4 h-4 fill-yellow-500" /> {profile.xp}
+            </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1 font-black text-rose-500 bg-rose-50 px-3 py-1 rounded-xl border border-rose-200 text-sm">
-            <Heart className="w-4 h-4 fill-rose-500" /> {profile.hearts}/{profile.maxHearts}
-          </div>
-          <div className="flex items-center gap-1 font-black text-yellow-600 bg-yellow-50 px-3 py-1 rounded-xl border border-yellow-200 text-sm">
-            <Zap className="w-4 h-4 fill-yellow-500" /> {profile.xp}
-          </div>
-        </div>
+        {/* Horizontal colored progress bar */}
+        {(() => {
+          const total = initialVersesCount > 0 ? initialVersesCount : 1;
+          const greenCount = solvedVerseIds.size;
+          
+          // Count unique verses in queue that are currently marked as retry (attemptsCount > 0) and not yet solved
+          const retryVerseIds = new Set<string>();
+          verseQueue.forEach(item => {
+            if (item.attemptsCount > 0 && !solvedVerseIds.has(item.verse.id) && !unsolvedVerseIds.has(item.verse.id)) {
+              retryVerseIds.add(item.verse.id);
+            }
+          });
+          const yellowCount = Math.min(
+            new Set([
+                  ...unsolvedVerseIds,
+                  ...retryVerseIds,
+                ]).size,
+              total - greenCount
+          );
+          
+          const greyCount = Math.max(0, total - greenCount - yellowCount);
+
+          const greenPct = (greenCount / total) * 100;
+          const yellowPct = (yellowCount / total) * 100;
+          const greyPct = (greyCount / total) * 100;
+
+          return (
+            <div className="space-y-1.5 pt-1">
+              <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden flex shadow-inner">
+                {greenPct > 0 && (
+                  <div
+                    style={{ width: `${greenPct}%` }}
+                    className="bg-[#58CC02] transition-all duration-300 h-full"
+                    title={`Zvládnuté verše: ${greenCount}`}
+                  />
+                )}
+                {yellowPct > 0 && (
+                  <div
+                    style={{ width: `${yellowPct}%` }}
+                    className="bg-[#FFC800] transition-all duration-300 h-full"
+                    title={`Verše čekající na opakování: ${yellowCount}`}
+                  />
+                )}
+                {greyPct > 0 && (
+                  <div
+                    style={{ width: `${greyPct}%` }}
+                    className="bg-slate-200 transition-all duration-300 h-full"
+                    title={`Nezpracované verše: ${greyCount}`}
+                  />
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Retry / Adaptive banner */}
