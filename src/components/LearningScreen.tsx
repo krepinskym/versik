@@ -15,10 +15,8 @@ import {
   ListOrdered,
   Eye,
   Layers,
-  Check,
-  Flame
+  Check
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
 
 interface WordItem {
   id: string;
@@ -43,25 +41,34 @@ interface QuizOption {
   isCorrect: boolean;
 }
 
+type GameModeType = "order" | "blanks" | "quiz" | "vanishing";
+
+interface QueueItem {
+  id: string; // unique queue item id
+  verse: Verse;
+  attemptsCount: number; // 0 for 1st attempt, 1 for 1st retry, 2 for 2nd retry
+  currentMode: GameModeType;
+  isRetry: boolean;
+}
+
 export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) => void }) {
   const { verses, profile, recordPracticeResult, recordVanishingAssessment, refillHearts } = useVersik();
-
-  // Mode selection: "order" (Skládání slov) | "blanks" (Doplňování chybějících slov) | "quiz" (Kvíz biblických odkazů) | "vanishing" (Mizející text)
-  const [gameMode, setGameMode] = useState<"order" | "blanks" | "quiz" | "vanishing">("order");
   
   // Lesson configuration state
-  const [lessonLengthChoice, setLessonLengthChoice] = useState<5 | 10>(5);
-  const [sessionVerses, setSessionVerses] = useState<Verse[]>([]);
-  const [selectionConfigured, setSelectionConfigured] = useState<boolean>(false);
-
-  // Active verse being practiced
-  const [currentVerseIndex, setCurrentVerseIndex] = useState(0);
-  
-  // State for the active learning session
+  const [lessonLengthChoice, setLessonLengthChoice] = useState<5 | 10 | null>(null);
   const [sessionStarted, setSessionStarted] = useState(false);
   const [sessionFinished, setSessionFinished] = useState(false);
+
+  // Queue state for adaptive learning
+  const [verseQueue, setVerseQueue] = useState<QueueItem[]>([]);
+  const [currentQueueItem, setCurrentQueueItem] = useState<QueueItem | null>(null);
+  
+  // Statistics tracking for summary
+  const [initialVersesCount, setInitialVersesCount] = useState(0);
+  const [solvedVerseIds, setSolvedVerseIds] = useState<Set<string>>(new Set());
+  const [unsolvedVerseIds, setUnsolvedVerseIds] = useState<Set<string>>(new Set());
+  const [totalAttemptsCompleted, setTotalAttemptsCompleted] = useState(0);
   const [sessionXpEarned, setSessionXpEarned] = useState(0);
-  const [sessionCorrectCount, setSessionCorrectCount] = useState(0);
 
   // --- Mode 1: Skládání slov state ---
   const [shuffledWords, setShuffledWords] = useState<WordItem[]>([]);
@@ -70,7 +77,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
   // --- Mode 2: Doplňování chybějících slov state ---
   const [blankTokens, setBlankTokens] = useState<BlankToken[]>([]);
   const [missingOptions, setMissingOptions] = useState<MissingWordOption[]>([]);
-  const [userAnswers, setUserAnswers] = useState<Record<number, string>>({}); // blankIndex -> chosen word
+  const [userAnswers, setUserAnswers] = useState<Record<number, string>>({});
   const [activeBlankIndex, setActiveBlankIndex] = useState<number | null>(null);
 
   // --- Mode 3: Kvíz biblických odkazů state ---
@@ -79,8 +86,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
   // --- Mode 4: Mizející text state ---
   const [vanishingPhase, setVanishingPhase] = useState<1 | 2 | 3 | 4>(1);
-  const [vanishingLevelIndex, setVanishingLevelIndex] = useState<number>(0); // 0 = 25%, 1 = 50%, 2 = 75%
-  const [vanishingHiddenSet, setVanishingHiddenSet] = useState<Set<number>>(new Set());
+  const [vanishingLevelIndex, setVanishingLevelIndex] = useState<number>(0);
   const [vanishingTokens, setVanishingTokens] = useState<{ id: string; word: string; isHidden: boolean }[]>([]);
   const [vanishingRating, setVanishingRating] = useState<number | null>(null);
   const [vanishingRecorded, setVanishingRecorded] = useState<boolean>(false);
@@ -90,14 +96,16 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
   const [isCorrectResult, setIsCorrectResult] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
 
-  const currentVerse = sessionVerses[currentVerseIndex] || null;
+  const currentVerse = currentQueueItem?.verse || null;
+  const gameMode = currentQueueItem?.currentMode || "order";
 
   // Check if hearts are depleted
   const hasNoHearts = profile.hearts <= 0;
 
-  // Prepare puzzle based on current game mode
-  const preparePuzzle = (verse: Verse, mode: "order" | "blanks" | "quiz" | "vanishing") => {
-    if (!verse || !verse.text) return;
+  // Prepare puzzle based on mode and verse
+  const preparePuzzleForQueueItem = (item: QueueItem) => {
+    const verse = item.verse;
+    const mode = item.currentMode;
 
     setIsEvaluated(false);
     setIsCorrectResult(false);
@@ -186,7 +194,6 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       setSelectedQuizReference(null);
 
       const correctRef = verse.reference;
-      // Use verses from library for quiz distractors
       const otherVerses = verses.filter(v => v.id !== verse.id);
       
       const shuffledOthers = [...otherVerses].sort(() => Math.random() - 0.5);
@@ -234,7 +241,6 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       hiddenIndices.add(randIdx);
     }
 
-    setVanishingHiddenSet(hiddenIndices);
     const tokens = rawTokens.map((word, idx) => ({
       id: `v-token-${idx}`,
       word,
@@ -243,26 +249,38 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     setVanishingTokens(tokens);
   };
 
-  const handleSelectModeAndProceed = (mode: "order" | "blanks" | "quiz" | "vanishing") => {
-    if (verses.length === 0) return;
-    if (hasNoHearts && mode !== "vanishing") return;
-    setGameMode(mode);
-    setSelectionConfigured(true);
-  };
-
+  // Start lesson with 5 or 10 verses selected intelligently
   const handleStartSessionWithLength = (length: 5 | 10) => {
     setLessonLengthChoice(length);
     const selected = selectIntelligentVerses(verses, length);
     if (selected.length === 0) return;
 
-    setSessionVerses(selected);
-    setCurrentVerseIndex(0);
+    setInitialVersesCount(selected.length);
+    setSolvedVerseIds(new Set());
+    setUnsolvedVerseIds(new Set());
+    setTotalAttemptsCompleted(0);
     setSessionXpEarned(0);
-    setSessionCorrectCount(0);
+
+    const allModes: GameModeType[] = ["order", "blanks", "quiz", "vanishing"];
+
+    const initialQueue: QueueItem[] = selected.map((verse, index) => {
+      // Pick a random mode for each verse
+      const randomMode = allModes[Math.floor(Math.random() * allModes.length)];
+      return {
+        id: `q-item-${verse.id}-${index}`,
+        verse,
+        attemptsCount: 0,
+        currentMode: randomMode,
+        isRetry: false
+      };
+    });
+
+    setVerseQueue(initialQueue);
+    setCurrentQueueItem(initialQueue[0]);
     setSessionFinished(false);
     setSessionStarted(true);
-    setSelectionConfigured(false);
-    preparePuzzle(selected[0], gameMode);
+
+    preparePuzzleForQueueItem(initialQueue[0]);
   };
 
   // Mode 1 handlers
@@ -332,24 +350,52 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     }
   };
 
+  // Handle vanishing assessment (score 1 = incorrect/unsolved, 2-4 = correct)
   const handleVanishingSelectRating = (ratingScore: number, xpValue: number) => {
-    if (vanishingRecorded || !currentVerse) return;
+    if (vanishingRecorded || !currentVerse || !currentQueueItem) return;
     setVanishingRating(ratingScore);
     setVanishingRecorded(true);
 
     const isSuccess = ratingScore > 1;
+    setTotalAttemptsCompleted(prev => prev + 1);
+
+    // Record result in context (vanishing doesn't deduct hearts)
     const result = recordVanishingAssessment(currentVerse.id, ratingScore, xpValue);
-    setSessionXpEarned(prev => prev + result.xpEarned);
     if (isSuccess) {
-      setSessionCorrectCount(prev => prev + 1);
+      setSessionXpEarned(prev => prev + result.xpEarned);
+      setSolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
+    } else {
+      // Failed vanishing attempt -> check retry count
+      const nextAttemptsCount = currentQueueItem.attemptsCount + 1;
+      if (nextAttemptsCount <= 2) {
+        // Retry with simpler mode (blanks or vanishing)
+        const retryModes: GameModeType[] = ["blanks", "vanishing"];
+        const nextMode = retryModes[Math.floor(Math.random() * retryModes.length)];
+
+        const retryItem: QueueItem = {
+          id: `retry-${currentVerse.id}-${Date.now()}`,
+          verse: currentVerse,
+          attemptsCount: nextAttemptsCount,
+          currentMode: nextMode,
+          isRetry: true
+        };
+
+        setVerseQueue(prev => [...prev.slice(1), retryItem]);
+      } else {
+        // Failed after 3 attempts (original + 2 retries) -> mark as unsolved and drop
+        setUnsolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
+        setVerseQueue(prev => prev.slice(1));
+      }
     }
   };
 
-  const handleVanishingNextVerse = () => {
-    const nextIdx = currentVerseIndex + 1;
-    if (nextIdx < sessionVerses.length) {
-      setCurrentVerseIndex(nextIdx);
-      preparePuzzle(sessionVerses[nextIdx], "vanishing");
+  const handleVanishingAdvanceQueue = () => {
+    const remaining = verseQueue.slice(1);
+    setVerseQueue(remaining);
+
+    if (remaining.length > 0) {
+      setCurrentQueueItem(remaining[0]);
+      preparePuzzleForQueueItem(remaining[0]);
     } else {
       setSessionFinished(true);
     }
@@ -357,13 +403,11 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
   // Check answer for standard modes (order, blanks, quiz)
   const handleCheckAnswer = () => {
-    if (!currentVerse || isEvaluated || profile.hearts <= 0) return;
+    if (!currentVerse || !currentQueueItem || isEvaluated || profile.hearts <= 0) return;
 
     let correct = false;
-    let modeKey: "order" | "blanks" | "quiz" = "order";
 
     if (gameMode === "order") {
-      modeKey = "order";
       if (selectedWords.length === 0) {
         setErrorMessage("Nejprve sestav větu z dostupných slov.");
         return;
@@ -373,7 +417,6 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       const originalClean = currentVerse.text.replace(/[„“”«»]/g, "").trim();
       correct = userSentence.trim() === originalClean;
     } else if (gameMode === "blanks") {
-      modeKey = "blanks";
       const totalBlanks = blankTokens.filter(t => t.isBlank).length;
       const filledCount = Object.keys(userAnswers).length;
       if (filledCount < totalBlanks) {
@@ -393,7 +436,6 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
       });
       correct = allCorrect;
     } else if (gameMode === "quiz") {
-      modeKey = "quiz";
       if (!selectedQuizReference) {
         setErrorMessage("Vyberte prosím jednu z možností odkazu.");
         return;
@@ -404,27 +446,69 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
     setIsEvaluated(true);
     setIsCorrectResult(correct);
+    setTotalAttemptsCompleted(prev => prev + 1);
 
-    const result = recordPracticeResult(currentVerse.id, correct, undefined, modeKey);
+    // Record result in context (correct or incorrect with heart deduction)
+    const result = recordPracticeResult(currentVerse.id, correct, undefined, gameMode);
     if (correct) {
       setSessionXpEarned(prev => prev + result.xpEarned);
-      setSessionCorrectCount(prev => prev + 1);
+      setSolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
     }
   };
 
-  const handleNextVerse = () => {
+  const handleNextVerseInQueue = () => {
     if (profile.hearts <= 0) return;
-    const nextIdx = currentVerseIndex + 1;
-    if (nextIdx < sessionVerses.length) {
-      setCurrentVerseIndex(nextIdx);
-      preparePuzzle(sessionVerses[nextIdx], gameMode);
+
+    const currentItem = currentQueueItem;
+    const isCorrect = isCorrectResult;
+    const remaining = verseQueue.slice(1);
+
+    if (isCorrect || !currentItem) {
+      // Correct answer -> verse is solved, remove from queue
+      setVerseQueue(remaining);
+      if (remaining.length > 0) {
+        setCurrentQueueItem(remaining[0]);
+        preparePuzzleForQueueItem(remaining[0]);
+      } else {
+        setSessionFinished(true);
+      }
     } else {
-      setSessionFinished(true);
+      // Incorrect answer -> check attempts count (max 3 total: 0 = orig, 1 = retry 1, 2 = retry 2)
+      const nextAttemptsCount = currentItem.attemptsCount + 1;
+      
+      if (nextAttemptsCount <= 2) {
+        // Push to end of queue with a simpler mode (blanks or vanishing)
+        const retryModes: GameModeType[] = ["blanks", "vanishing"];
+        const nextMode = retryModes[Math.floor(Math.random() * retryModes.length)];
+
+        const retryItem: QueueItem = {
+          id: `retry-${currentItem.verse.id}-${Date.now()}`,
+          verse: currentItem.verse,
+          attemptsCount: nextAttemptsCount,
+          currentMode: nextMode,
+          isRetry: true
+        };
+
+        const updatedQueue = [...remaining, retryItem];
+        setVerseQueue(updatedQueue);
+        setCurrentQueueItem(updatedQueue[0]);
+        preparePuzzleForQueueItem(updatedQueue[0]);
+      } else {
+        // Exceeded 3 attempts -> mark as unsolved and drop from queue
+        setUnsolvedVerseIds(prev => new Set(prev).add(currentItem.verse.id));
+        setVerseQueue(remaining);
+        if (remaining.length > 0) {
+          setCurrentQueueItem(remaining[0]);
+          preparePuzzleForQueueItem(remaining[0]);
+        } else {
+          setSessionFinished(true);
+        }
+      }
     }
   };
 
-  // If hearts are depleted while in session, show the "Došla ti srdíčka!" screen
-  if (sessionStarted && hasNoHearts && !sessionFinished) {
+  // If hearts are depleted while in session, show the hearts replenishment screen
+  if (sessionStarted && hasNoHearts && !sessionFinished && gameMode !== "vanishing") {
     return (
       <div className="space-y-8 pb-20 md:pb-8 max-w-2xl mx-auto">
         <div className="bg-white p-8 sm:p-12 rounded-3xl border border-rose-100 shadow-sm text-center space-y-6">
@@ -450,7 +534,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
               <Heart className="w-4 h-4 fill-white" /> Doplnit srdíčka
             </button>
             <button
-              onClick={() => { setSessionStarted(false); setSelectionConfigured(false); }}
+              onClick={() => { setSessionStarted(false); setLessonLengthChoice(null); }}
               className="w-full sm:w-auto bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-6 py-3.5 rounded-2xl text-sm transition"
             >
               Ukončit lekci
@@ -461,16 +545,8 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     );
   }
 
-  // STEP 2: Choose lesson length (5 or 10 verses) in Duolingo style after selecting mode
-  if (selectionConfigured) {
-    const modeTitle = gameMode === "order" 
-      ? "Skládání slov" 
-      : gameMode === "blanks" 
-      ? "Doplňování slov" 
-      : gameMode === "quiz" 
-      ? "Kvíz biblických odkazů" 
-      : "Mizející text";
-
+  // STEP 1: Choose lesson length (5 or 10 verses) in Duolingo style when session has not started yet
+  if (!sessionStarted) {
     const totalAvailable = verses.length;
 
     return (
@@ -482,197 +558,53 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
           <div className="space-y-3">
             <span className="bg-emerald-100 text-emerald-800 font-bold px-3 py-1 rounded-full text-xs uppercase tracking-wider inline-block">
-              Inteligentní lekce • {modeTitle}
+              Adaptivní lekce • Veršík
             </span>
-            <h2 className="text-3xl font-black text-slate-800 tracking-tight">
+            <h1 className="text-3xl font-black text-slate-800 tracking-tight">
               Zvol délku lekce
-            </h2>
-            <p className="text-slate-500 max-w-md mx-auto text-sm">
-              Aplikace automaticky vybere nejvhodnější verše z tvé knihovny ({totalAvailable} dostupných) na základě tvé historie procvičování.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-            {/* 5 veršů – krátká lekci */}
-            <button
-              onClick={() => handleStartSessionWithLength(5)}
-              className="p-6 rounded-3xl text-left flex flex-col justify-between group bg-white hover:bg-emerald-50/60 border-2 border-slate-200 hover:border-emerald-400 shadow-[0_4px_0_0_#e2e8f0] hover:shadow-[0_4px_0_0_#34d399] transform active:translate-y-1 transition space-y-4"
-            >
-              <div className="flex items-center justify-between">
-                <span className="bg-emerald-100 text-emerald-800 font-black px-3 py-1 rounded-xl text-xs">
-                  Rychlá lekce
-                </span>
-                <span className="text-2xl font-black text-slate-800">5 veršů</span>
-              </div>
-              <p className="text-xs text-slate-500 font-medium">
-                Ideální pro rychlé procvičení během dne a udržení denní série.
-              </p>
-              <div className="text-xs font-bold text-emerald-600 flex items-center gap-1 group-hover:translate-x-1 transition">
-                Zahájit lekci <ArrowRight className="w-3.5 h-3.5" />
-              </div>
-            </button>
-
-            {/* 10 veršů – dlouhá lekce */}
-            <button
-              onClick={() => handleStartSessionWithLength(10)}
-              className="p-6 rounded-3xl text-left flex flex-col justify-between group bg-white hover:bg-blue-50/60 border-2 border-slate-200 hover:border-blue-400 shadow-[0_4px_0_0_#e2e8f0] hover:shadow-[0_4px_0_0_#60a5fa] transform active:translate-y-1 transition space-y-4"
-            >
-              <div className="flex items-center justify-between">
-                <span className="bg-blue-100 text-blue-800 font-black px-3 py-1 rounded-xl text-xs">
-                  Intenzivní lekce
-                </span>
-                <span className="text-2xl font-black text-slate-800">10 veršů</span>
-              </div>
-              <p className="text-xs text-slate-500 font-medium">
-                Důkladné procvičení většího množství veršů pro hlubší zapamatování.
-              </p>
-              <div className="text-xs font-bold text-blue-600 flex items-center gap-1 group-hover:translate-x-1 transition">
-                Zahájit lekci <ArrowRight className="w-3.5 h-3.5" />
-              </div>
-            </button>
-          </div>
-
-          <div className="pt-2">
-            <button
-              onClick={() => setSelectionConfigured(false)}
-              className="text-sm font-bold text-slate-400 hover:text-slate-700 transition"
-            >
-              ← Zpět na výběr herního režimu
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // STEP 1: If session hasn't started, show mode selector
-  if (!sessionStarted) {
-    return (
-      <div className="space-y-8 pb-20 md:pb-8 max-w-4xl mx-auto">
-        <div className="bg-white p-8 sm:p-10 rounded-3xl border border-slate-100 shadow-sm text-center space-y-6">
-          <div className="w-20 h-20 bg-emerald-50 text-emerald-600 rounded-3xl mx-auto flex items-center justify-center border-2 border-emerald-200 shadow-inner">
-            <BookOpen className="w-10 h-10" />
-          </div>
-
-          <div className="space-y-3">
-            <span className="bg-emerald-100 text-emerald-800 font-bold px-3 py-1 rounded-full text-xs uppercase tracking-wider inline-block">
-              Inteligentní lekce • Výběr režimu
-            </span>
-            <h1 className="text-3xl sm:text-4xl font-black text-slate-800 tracking-tight">
-              Co chceš procvičovat?
             </h1>
-            <p className="text-slate-500 max-w-md mx-auto text-base">
-              Zvol si herní režim. Poté si vybereš délku lekce a aplikace automaticky sestaví nejvhodnější verše.
+            <p className="text-slate-500 max-w-md mx-auto text-sm">
+              Aplikace automaticky vybere nejvhodnější verše z tvé knihovny ({totalAvailable} dostupných) a namixuje pro tebe pestré herní úkoly.
             </p>
           </div>
 
-          {hasNoHearts && (
-            <div className="bg-rose-50 border border-rose-200 text-rose-800 p-4 rounded-2xl text-sm flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2 font-bold text-left">
-                <Heart className="w-5 h-5 fill-rose-500 text-rose-500 shrink-0" />
-                <span>Nemáš žádná srdíčka. Pro spuštění standardních lekcí je doplň. (Mizející text lze hrát i bez srdíček).</span>
-              </div>
+          {totalAvailable > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+              {/* 5 veršů – rychlá lekce */}
               <button
-                onClick={() => refillHearts(5)}
-                className="bg-rose-500 hover:bg-rose-600 text-white font-bold px-4 py-2 rounded-xl text-xs shrink-0"
+                onClick={() => handleStartSessionWithLength(5)}
+                className="p-6 rounded-3xl text-left flex flex-col justify-between group bg-white hover:bg-emerald-50/60 border-2 border-slate-200 hover:border-emerald-400 shadow-[0_4px_0_0_#e2e8f0] hover:shadow-[0_4px_0_0_#34d399] transform active:translate-y-1 transition space-y-4"
               >
-                Doplnit
-              </button>
-            </div>
-          )}
-
-          {verses.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-4">
-              {/* Režim 1: Skládání slov */}
-              <button
-                disabled={hasNoHearts}
-                onClick={() => handleSelectModeAndProceed("order")}
-                className={`p-6 rounded-2xl text-left flex flex-col justify-between group transition ${
-                  hasNoHearts 
-                    ? "bg-slate-200 text-slate-400 cursor-not-allowed shadow-none" 
-                    : "bg-emerald-500 hover:bg-emerald-600 text-white shadow-[0_4px_0_0_#047857] transform active:translate-y-1"
-                }`}
-              >
-                <div>
-                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-3 ${hasNoHearts ? "bg-slate-300 text-slate-500" : "bg-emerald-400/40 text-white"}`}>
-                    <Sparkles className="w-6 h-6" />
-                  </div>
-                  <h3 className="text-base font-black mb-1">Skládání slov</h3>
-                  <p className={`text-xs font-medium ${hasNoHearts ? "text-slate-500" : "text-emerald-100"}`}>
-                    Skládej přeházená slova verše ve správném pořadí.
-                  </p>
+                <div className="flex items-center justify-between">
+                  <span className="bg-emerald-100 text-emerald-800 font-black px-3 py-1 rounded-xl text-xs">
+                    Rychlá lekce
+                  </span>
+                  <span className="text-2xl font-black text-slate-800">5 veršů</span>
                 </div>
-                <div className={`mt-4 text-xs font-bold px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit ${hasNoHearts ? "bg-slate-300 text-slate-600" : "bg-emerald-600 text-white"}`}>
-                  Vybrat <ArrowRight className="w-3.5 h-3.5" />
+                <p className="text-xs text-slate-500 font-medium">
+                  Ideální pro rychlé procvičení během dne a udržení denní série.
+                </p>
+                <div className="text-xs font-bold text-emerald-600 flex items-center gap-1 group-hover:translate-x-1 transition">
+                  Zahájit lekci <ArrowRight className="w-3.5 h-3.5" />
                 </div>
               </button>
 
-              {/* Režim 2: Doplňování slov */}
+              {/* 10 veršů – dlouhá lekce */}
               <button
-                disabled={hasNoHearts}
-                onClick={() => handleSelectModeAndProceed("blanks")}
-                className={`p-6 rounded-2xl text-left flex flex-col justify-between group transition ${
-                  hasNoHearts 
-                    ? "bg-slate-200 text-slate-400 cursor-not-allowed shadow-none" 
-                    : "bg-blue-500 hover:bg-blue-600 text-white shadow-[0_4px_0_0_#1d4ed8] transform active:translate-y-1"
-                }`}
+                onClick={() => handleStartSessionWithLength(10)}
+                className="p-6 rounded-3xl text-left flex flex-col justify-between group bg-white hover:bg-blue-50/60 border-2 border-slate-200 hover:border-blue-400 shadow-[0_4px_0_0_#e2e8f0] hover:shadow-[0_4px_0_0_#60a5fa] transform active:translate-y-1 transition space-y-4"
               >
-                <div>
-                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-3 ${hasNoHearts ? "bg-slate-300 text-slate-500" : "bg-blue-400/40 text-white"}`}>
-                    <Layers className="w-6 h-6" />
-                  </div>
-                  <h3 className="text-base font-black mb-1">Doplňování slov</h3>
-                  <p className={`text-xs font-medium ${hasNoHearts ? "text-slate-500" : "text-blue-100"}`}>
-                    Doplňuj chybějící slova do úplného textu verše.
-                  </p>
+                <div className="flex items-center justify-between">
+                  <span className="bg-blue-100 text-blue-800 font-black px-3 py-1 rounded-xl text-xs">
+                    Intenzivní lekce
+                  </span>
+                  <span className="text-2xl font-black text-slate-800">10 veršů</span>
                 </div>
-                <div className={`mt-4 text-xs font-bold px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit ${hasNoHearts ? "bg-slate-300 text-slate-600" : "bg-blue-600 text-white"}`}>
-                  Vybrat <ArrowRight className="w-3.5 h-3.5" />
-                </div>
-              </button>
-
-              {/* Režim 3: Kvíz odkazů */}
-              <button
-                disabled={hasNoHearts || verses.length < 4}
-                onClick={() => handleSelectModeAndProceed("quiz")}
-                className={`p-6 rounded-2xl text-left flex flex-col justify-between group transition ${
-                  hasNoHearts || verses.length < 4
-                    ? "bg-slate-200 text-slate-400 cursor-not-allowed shadow-none" 
-                    : "bg-purple-600 hover:bg-purple-700 text-white shadow-[0_4px_0_0_#581c87] transform active:translate-y-1"
-                }`}
-              >
-                <div>
-                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-3 ${hasNoHearts || verses.length < 4 ? "bg-slate-300 text-slate-500" : "bg-purple-500/50 text-white"}`}>
-                    <ListOrdered className="w-6 h-6" />
-                  </div>
-                  <h3 className="text-base font-black mb-1">Kvíz odkazů</h3>
-                  <p className={`text-xs font-medium ${hasNoHearts || verses.length < 4 ? "text-slate-500" : "text-purple-100"}`}>
-                    {verses.length < 4 
-                      ? "Pro kvíz je potřeba alespoň 4 verše v knihovně." 
-                      : "Uhodni správný biblický odkaz k danému verši."}
-                  </p>
-                </div>
-                <div className={`mt-4 text-xs font-bold px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit ${hasNoHearts || verses.length < 4 ? "bg-slate-300 text-slate-600" : "bg-purple-800 text-white"}`}>
-                  Vybrat <ArrowRight className="w-3.5 h-3.5" />
-                </div>
-              </button>
-
-              {/* Režim 4: Mizející text */}
-              <button
-                onClick={() => handleSelectModeAndProceed("vanishing")}
-                className="p-6 rounded-2xl text-left flex flex-col justify-between group transition bg-amber-500 hover:bg-amber-600 text-white shadow-[0_4px_0_0_#b45309] transform active:translate-y-1"
-              >
-                <div>
-                  <div className="w-10 h-10 rounded-xl flex items-center justify-center mb-3 bg-amber-400/40 text-white">
-                    <Eye className="w-6 h-6" />
-                  </div>
-                  <h3 className="text-base font-black mb-1">Mizející text</h3>
-                  <p className="text-xs font-medium text-amber-100">
-                    Zapamatuj si verš. Postupně z něj mizí slova, až ho vybavíš zpaměti.
-                  </p>
-                </div>
-                <div className="mt-4 text-xs font-bold px-3 py-1.5 rounded-xl inline-flex items-center gap-1 w-fit bg-amber-700 text-white">
-                  Vybrat <ArrowRight className="w-3.5 h-3.5" />
+                <p className="text-xs text-slate-500 font-medium">
+                  Důkladné procvičení většího množství veršů pro hlubší zapamatování.
+                </p>
+                <div className="text-xs font-bold text-blue-600 flex items-center gap-1 group-hover:translate-x-1 transition">
+                  Zahájit lekci <ArrowRight className="w-3.5 h-3.5" />
                 </div>
               </button>
             </div>
@@ -692,17 +624,10 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
     );
   }
 
-  // If session is finished (Comprehensive lesson summary)
+  // If session is finished (Comprehensive adaptive lesson summary)
   if (sessionFinished) {
-    const modeTitle = gameMode === "order" 
-      ? "Skládání slov" 
-      : gameMode === "blanks" 
-      ? "Doplňování slov" 
-      : gameMode === "quiz" 
-      ? "Kvíz biblických odkazů" 
-      : "Mizející text";
-
-    const mistakeCount = sessionVerses.length - sessionCorrectCount;
+    const solvedCount = solvedVerseIds.size;
+    const unsolvedCount = unsolvedVerseIds.size;
 
     return (
       <div className="space-y-8 pb-20 md:pb-8 max-w-2xl mx-auto">
@@ -713,25 +638,32 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
           <div className="space-y-2">
             <span className="bg-yellow-100 text-yellow-800 font-bold px-3 py-1 rounded-full text-xs uppercase tracking-wider inline-block">
-              Lekce dokončena! • {modeTitle} ({lessonLengthChoice} veršů)
+              Adaptivní lekce dokončena • {lessonLengthChoice} vybraných veršů
             </span>
             <h2 className="text-3xl font-black text-slate-800">Skvělá práce!</h2>
-            <p className="text-slate-500">Úspěšně jsi prošel inteligentní lekci veršů.</p>
+            <p className="text-slate-500">Úspěšně jsi dokončil adaptivní lekci veršů.</p>
           </div>
 
           {/* Detailed summary statistics */}
-          <div className="grid grid-cols-3 gap-3 max-w-md mx-auto py-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-lg mx-auto py-2">
             <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100 text-center">
-              <span className="text-[10px] text-slate-400 font-bold uppercase">Dokončeno</span>
+              <span className="text-[10px] text-slate-400 font-bold uppercase">Vybráno</span>
               <div className="text-xl font-black text-slate-800 mt-1">
-                {sessionVerses.length} veršů
+                {initialVersesCount}
               </div>
             </div>
 
             <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100 text-center">
-              <span className="text-[10px] text-slate-400 font-bold uppercase">Správně / Chyby</span>
+              <span className="text-[10px] text-slate-400 font-bold uppercase">Zvládnuto</span>
               <div className="text-xl font-black text-emerald-600 mt-1">
-                {sessionCorrectCount} / {Math.max(0, mistakeCount)}
+                {solvedCount}
+              </div>
+            </div>
+
+            <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100 text-center">
+              <span className="text-[10px] text-slate-400 font-bold uppercase">Nezvládnuto</span>
+              <div className="text-xl font-black text-rose-600 mt-1">
+                {unsolvedCount}
               </div>
             </div>
 
@@ -743,29 +675,35 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
             </div>
           </div>
 
-          {/* List of practiced verses and their current mastery level */}
-          <div className="space-y-2 text-left">
-            <h3 className="text-xs font-bold text-slate-400 uppercase px-1">Přehled procvičených veršů v lekci</h3>
-            <div className="bg-slate-50 rounded-2xl p-4 border border-slate-100 space-y-2.5 max-h-56 overflow-y-auto">
-              {sessionVerses.map((v) => (
-                <div key={v.id} className="flex items-center justify-between bg-white p-3 rounded-xl border border-slate-200/70 text-xs">
-                  <div>
-                    <span className="font-bold text-slate-800">{v.reference}</span>
-                    <span className="text-slate-400 ml-2 truncate max-w-[200px] inline-block align-bottom">„{v.text}“</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="bg-emerald-100 text-emerald-800 font-black px-2 py-0.5 rounded-lg">
-                      Úroveň {v.masteryLevel}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
+          <div className="text-xs text-slate-400 font-medium">
+            Celkem dokončených úloh včetně opakování: <span className="font-bold text-slate-700">{totalAttemptsCompleted}</span>
           </div>
+
+          {/* List of unsolved verses to practice again */}
+          {unsolvedCount > 0 && (
+            <div className="space-y-2 text-left">
+              <h3 className="text-xs font-bold text-slate-400 uppercase px-1">Verše vhodné k procvičení</h3>
+              <div className="bg-rose-50/50 rounded-2xl p-4 border border-rose-100 space-y-2 max-h-48 overflow-y-auto">
+                {verses
+                  .filter(v => unsolvedVerseIds.has(v.id))
+                  .map(v => (
+                    <div key={v.id} className="flex items-center justify-between bg-white p-3 rounded-xl border border-rose-200/70 text-xs">
+                      <div>
+                        <span className="font-bold text-slate-800">{v.reference}</span>
+                        <span className="text-slate-400 ml-2 truncate max-w-[200px] inline-block align-bottom">„{v.text}“</span>
+                      </div>
+                      <span className="bg-rose-100 text-rose-800 font-black px-2 py-0.5 rounded-lg shrink-0">
+                        Nezvládnuto
+                      </span>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-center gap-4 pt-2">
             <button
-              onClick={() => { setSessionStarted(false); setSelectionConfigured(false); }}
+              onClick={() => { setSessionStarted(false); setLessonLengthChoice(null); }}
               className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-6 py-3.5 rounded-2xl text-sm transition flex items-center gap-2"
             >
               <RotateCcw className="w-4 h-4" /> Další lekce
@@ -792,11 +730,11 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
 
   return (
     <div className="space-y-6 pb-20 md:pb-8 max-w-3xl mx-auto">
-      {/* Top Header / Progress in session */}
+      {/* Top Header / Progress in adaptive queue */}
       <div className="flex items-center justify-between bg-white p-4 rounded-3xl border border-slate-100 shadow-sm">
         <div className="flex items-center gap-3">
           <button
-            onClick={() => { setSessionStarted(false); setSelectionConfigured(false); }}
+            onClick={() => { setSessionStarted(false); setLessonLengthChoice(null); }}
             className="text-slate-400 hover:text-slate-700 font-bold text-sm px-3 py-1.5 rounded-xl bg-slate-50"
           >
             Ukončit
@@ -806,7 +744,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
               {modeBadgeText}
             </span>
             <span className="text-sm font-bold text-slate-600">
-              Verš {currentVerseIndex + 1} z {sessionVerses.length}
+              Úloha {totalAttemptsCompleted + 1} (Zbývá ve frontě: {verseQueue.length})
             </span>
           </div>
         </div>
@@ -820,6 +758,14 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
           </div>
         </div>
       </div>
+
+      {/* Retry / Adaptive banner */}
+      {currentQueueItem?.isRetry && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-900 px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 animate-in fade-in">
+          <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>Opakování — zkusíme to jednodušeji ({currentQueueItem.attemptsCount}. pokus)</span>
+        </div>
+      )}
 
       {/* Main Puzzle / Blanks / Quiz / Vanishing Card */}
       {currentVerse && (
@@ -989,7 +935,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                 </p>
               </div>
 
-              {/* Four reference options as clear colored buttons */}
+              {/* Four reference options */}
               <div className="space-y-3">
                 <div className="text-xs font-bold text-slate-400 uppercase">
                   Vyber správný biblický odkaz:
@@ -1172,10 +1118,10 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                       </div>
                       <p className="text-xs text-slate-600">Bodové ohodnocení bylo přičteno do tvého profilu.</p>
                       <button
-                        onClick={handleVanishingNextVerse}
+                        onClick={handleVanishingAdvanceQueue}
                         className="mt-2 bg-[#58CC02] hover:bg-[#46a302] text-white font-black px-6 py-3 rounded-xl text-sm shadow inline-flex items-center gap-2"
                       >
-                        Další verš <ArrowRight className="w-4 h-4" />
+                        Pokračovat <ArrowRight className="w-4 h-4" />
                       </button>
                     </div>
                   )}
@@ -1186,7 +1132,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
               {vanishingPhase < 4 && (
                 <div className="flex justify-between items-center pt-2">
                   <button
-                    onClick={() => { setSessionStarted(false); setSelectionConfigured(false); }}
+                    onClick={() => { setSessionStarted(false); setLessonLengthChoice(null); }}
                     className="text-sm font-bold text-slate-500 hover:text-slate-800"
                   >
                     Ukončit režim
@@ -1219,7 +1165,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
                 </div>
                 <div>
                   <h4 className="font-black text-base">
-                    {isCorrectResult ? "Správně! Výborná práce!" : "Chyba! Zkus to příště lépe."}
+                    {isCorrectResult ? "Správně! Výborná práce!" : "Chyba! Verš zařadíme na konec k opakování."}
                   </h4>
                   <p className="text-xs opacity-90 mt-0.5">
                     Správná reference: <span className="font-bold underline">{currentVerse.reference}</span>
@@ -1229,7 +1175,7 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
               </div>
 
               <button
-                onClick={handleNextVerse}
+                onClick={handleNextVerseInQueue}
                 disabled={hasNoHearts}
                 className={`font-black px-6 py-3 rounded-xl text-white shadow transition text-sm flex items-center gap-2 shrink-0 ${
                   isCorrectResult 
@@ -1246,10 +1192,10 @@ export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) =
           {!isEvaluated && gameMode !== "vanishing" && (
             <div className="flex justify-between items-center pt-2">
               <button
-                onClick={() => { setSessionStarted(false); setSelectionConfigured(false); }}
+                onClick={() => { setSessionStarted(false); setLessonLengthChoice(null); }}
                 className="text-sm font-bold text-slate-500 hover:text-slate-800"
               >
-                Změnit herní režim
+                Ukončit lekci
               </button>
               <button
                 onClick={handleCheckAnswer}
