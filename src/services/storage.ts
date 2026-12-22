@@ -642,8 +642,7 @@ export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): bo
 
 /**
  * Creates and saves an immutable snapshot of local data for migration.
- * Rule 1: Must not use sanitizeProfile() or sanitizeVerses() to create the snapshot.
- * Reads raw local state and verifies complete and valid profile and verses array without defaults.
+ * Rule 1 & 6: Must not use sanitizeProfile(), sanitizeVerses(), DEFAULT_PROFILE, DEFAULT_VERSES, or automatic fallback/repair.
  */
 export function createInitialSyncSnapshot(): InitialSyncSnapshot | null {
   const current = loadInitialSyncIntent();
@@ -654,102 +653,41 @@ export function createInitialSyncSnapshot(): InitialSyncSnapshot | null {
     return null; // Snapshot already exists and cannot be overwritten
   }
 
+  // 2. Load raw state from localStorage using STORAGE_KEY
   let rawState: any = null;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      rawState = JSON.parse(raw);
+    if (!raw) {
+      return null;
     }
+    rawState = JSON.parse(raw);
   } catch (e) {
+    // 3. If missing, cannot parse JSON, or not an object, return null
     return null;
   }
 
+  // 3. If rawState is not an object, return null
   if (!rawState || typeof rawState !== "object") {
     return null;
   }
 
-  // Verify raw profile strictly without defaults or fallbacks
-  const rawProf = rawState.profile;
-  if (!rawProf || typeof rawProf !== "object") {
-    return null;
-  }
-  if (
-    typeof rawProf.hearts !== "number" ||
-    typeof rawProf.maxHearts !== "number" ||
-    typeof rawProf.xp !== "number" ||
-    typeof rawProf.streak !== "number" ||
-    typeof rawProf.maxStreak !== "number" ||
-    typeof rawProf.updatedAt !== "string" ||
-    !isValidISODateTime(rawProf.updatedAt) ||
-    !rawProf.dailyActivity ||
-    typeof rawProf.dailyActivity !== "object" ||
-    !rawProf.gameModeStats ||
-    typeof rawProf.gameModeStats !== "object"
-  ) {
+  // 4. Verify rawState.profile exists and is an object
+  if (!rawState.profile || typeof rawState.profile !== "object") {
     return null;
   }
 
-  // Verify raw verses strictly without default fallback (even empty array [] is valid)
-  const rawVerses = rawState.verses;
-  if (!Array.isArray(rawVerses)) {
+  // 5. Verify rawState.verses is an actual array (empty array [] is valid)
+  if (!Array.isArray(rawState.verses)) {
     return null;
   }
 
-  const snapshotVerses: Verse[] = [];
-  const snapshotVerseIds = new Set<string>();
-
-  for (const vItem of rawVerses) {
-    if (!vItem || typeof vItem !== "object") return null;
-    const v = vItem as Partial<Verse>;
-    if (typeof v.id !== "string" || !v.id.trim()) return null;
-    if (typeof v.reference !== "string" || !v.reference.trim()) return null;
-    if (typeof v.text !== "string" || !v.text.trim()) return null;
-    if (typeof v.translation !== "string" || !v.translation.trim()) return null;
-    if (typeof v.category !== "string" || !v.category.trim()) return null;
-    if (typeof v.masteryLevel !== "number" || v.masteryLevel < 1 || v.masteryLevel > 5) return null;
-    if (typeof v.correctCount !== "number" || v.correctCount < 0) return null;
-    if (typeof v.mistakesCount !== "number" || v.mistakesCount < 0) return null;
-    if (v.lastPracticedAt !== null && (typeof v.lastPracticedAt !== "string" || !isValidISODateTime(v.lastPracticedAt))) return null;
-    if (v.createdAt !== undefined && (typeof v.createdAt !== "string" || !isValidISODateTime(v.createdAt))) return null;
-
-    const cleanId = v.id.trim();
-    if (snapshotVerseIds.has(cleanId)) return null;
-    snapshotVerseIds.add(cleanId);
-
-    const cleanedVerse: Verse = {
-      id: cleanId,
-      reference: v.reference.trim(),
-      text: v.text.trim(),
-      translation: v.translation.trim(),
-      category: v.category.trim(),
-      masteryLevel: v.masteryLevel,
-      correctCount: v.correctCount,
-      mistakesCount: v.mistakesCount,
-      lastPracticedAt: v.lastPracticedAt,
-    };
-    if (v.createdAt !== undefined) {
-      cleanedVerse.createdAt = v.createdAt;
-    }
-    snapshotVerses.push(cleanedVerse);
-  }
-
-  // Ensure batches cover all snapshot verses precisely without duplicates or unknown IDs
-  const coveredVerseIds = new Set<string>();
-  for (const b of current.batches) {
-    for (const vId of b.verseIds) {
-      const cleanVId = vId.trim();
-      if (!snapshotVerseIds.has(cleanVId)) return null;
-      if (coveredVerseIds.has(cleanVId)) return null;
-      coveredVerseIds.add(cleanVId);
-    }
-  }
-  if (coveredVerseIds.size !== snapshotVerseIds.size || snapshotVerseIds.size !== snapshotVerses.length) {
-    return null;
-  }
+  // 7. Copy profile and verses unmodified into independent objects
+  const profileCopy = JSON.parse(JSON.stringify(rawState.profile));
+  const versesCopy = JSON.parse(JSON.stringify(rawState.verses));
 
   const snapshot: InitialSyncSnapshot = {
-    profile: JSON.parse(JSON.stringify(rawProf)),
-    verses: snapshotVerses,
+    profile: profileCopy,
+    verses: versesCopy,
     batches: JSON.parse(JSON.stringify(current.batches)),
     preparedAt: new Date().toISOString(),
   };
