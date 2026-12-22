@@ -12,6 +12,13 @@ export interface InitialSyncBatch {
   verseIds: string[];
 }
 
+export interface InitialSyncSnapshot {
+  profile: UserProfile;
+  verses: Verse[];
+  batches: InitialSyncBatch[];
+  preparedAt: string;
+}
+
 export interface InitialSyncIntent {
   secret: string;
   userId: string | null;
@@ -19,6 +26,7 @@ export interface InitialSyncIntent {
   expectedBatchCount: number | null;
   batches: InitialSyncBatch[];
   status: InitialSyncStatus;
+  snapshot: InitialSyncSnapshot | null;
 }
 
 /**
@@ -104,7 +112,7 @@ export function sanitizeVerses(raw: unknown): Verse[] {
         ? Math.max(1, Math.min(5, Math.floor(v.masteryLevel)))
         : 1;
 
-      sanitized.push({
+      const verseItem: Verse = {
         id: typeof v.id === "string" && v.id.trim() ? v.id : `verse-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
         reference: String(v.reference).trim(),
         text: String(v.text).trim(),
@@ -113,8 +121,14 @@ export function sanitizeVerses(raw: unknown): Verse[] {
         masteryLevel: mastery,
         correctCount: typeof v.correctCount === "number" && !isNaN(v.correctCount) ? Math.max(0, Math.floor(v.correctCount)) : 0,
         mistakesCount: typeof v.mistakesCount === "number" && !isNaN(v.mistakesCount) ? Math.max(0, Math.floor(v.mistakesCount)) : 0,
-        lastPracticedAt: typeof v.lastPracticedAt === "string" ? v.lastPracticedAt : null,
-      });
+        lastPracticedAt: typeof v.lastPracticedAt === "string" && isValidISODateTime(v.lastPracticedAt) ? v.lastPracticedAt : null,
+      };
+
+      if (typeof v.createdAt === "string" && isValidISODateTime(v.createdAt)) {
+        verseItem.createdAt = v.createdAt;
+      }
+
+      sanitized.push(verseItem);
     }
 
     return sanitized;
@@ -210,12 +224,35 @@ function isValidUUID(uuid: string): boolean {
 }
 
 /**
- * Helper to validate strict ISO 8601 date time string
+ * Helper to validate strict ISO 8601 date time string with strict calendar checks
  */
 function isValidISODateTime(str: string): boolean {
   if (typeof str !== "string") return false;
-  const isoRegex = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
-  if (!isoRegex.test(str)) return false;
+  const isoRegex = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+  const match = str.match(isoRegex);
+  if (!match) return false;
+
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  const day = parseInt(match[3], 10);
+  const hour = parseInt(match[4], 10);
+  const minute = parseInt(match[5], 10);
+  const second = parseInt(match[6], 10);
+
+  if (month < 1 || month > 12) return false;
+  if (day < 1 || day > 31) return false;
+  if (hour < 0 || hour > 23) return false;
+  if (minute < 0 || minute > 59) return false;
+  if (second < 0 || second > 59) return false;
+
+  // Check days in month / leap year
+  const daysInMonths = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || (year % 400 === 0);
+  if (isLeap) {
+    daysInMonths[2] = 29;
+  }
+  if (day > daysInMonths[month]) return false;
+
   const parsed = Date.parse(str);
   return !isNaN(parsed);
 }
@@ -321,6 +358,54 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
     });
   }
 
+  // Validate snapshot if present
+  let snapshot: InitialSyncSnapshot | null = null;
+  if (p.snapshot !== null && p.snapshot !== undefined) {
+    if (!p.snapshot || typeof p.snapshot !== "object") {
+      return null;
+    }
+    const snap = p.snapshot as Partial<InitialSyncSnapshot>;
+    if (typeof snap.preparedAt !== "string" || !isValidISODateTime(snap.preparedAt)) {
+      return null;
+    }
+    const sanitizedProfile = sanitizeProfile(snap.profile);
+    const sanitizedVerses = sanitizeVerses(snap.verses);
+    
+    if (!Array.isArray(snap.batches) || snap.batches.length > 1000) {
+      return null;
+    }
+    const snapBatches: InitialSyncBatch[] = [];
+    const snapBatchIds = new Set<string>();
+    const snapVerseIds = new Set<string>();
+
+    for (const sb of snap.batches) {
+      if (!sb || typeof sb !== "object") return null;
+      const sbo = sb as Partial<InitialSyncBatch>;
+      if (typeof sbo.batchId !== "string" || !isValidUUID(sbo.batchId)) return null;
+      const sBid = sbo.batchId;
+      if (snapBatchIds.has(sBid)) return null;
+      snapBatchIds.add(sBid);
+
+      if (!Array.isArray(sbo.verseIds) || sbo.verseIds.length > 100) return null;
+      const sVIds: string[] = [];
+      for (const svId of sbo.verseIds) {
+        if (typeof svId !== "string" || !svId.trim()) return null;
+        const cleanSvId = svId.trim();
+        if (snapVerseIds.has(cleanSvId)) return null;
+        snapVerseIds.add(cleanSvId);
+        sVIds.push(cleanSvId);
+      }
+      snapBatches.push({ batchId: sBid, verseIds: sVIds });
+    }
+
+    snapshot = {
+      profile: sanitizedProfile,
+      verses: sanitizedVerses,
+      batches: snapBatches,
+      preparedAt: snap.preparedAt,
+    };
+  }
+
   return {
     secret: p.secret,
     userId,
@@ -328,6 +413,7 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
     expectedBatchCount,
     batches,
     status: p.status,
+    snapshot,
   };
 }
 
@@ -406,7 +492,7 @@ export function bindInitialSyncIntentToUser(userId: string): boolean {
 /**
  * 5. updateInitialSyncIntent(updates)
  * Safely updates migration status and batches list.
- * Must not allow changing secret, createdAt, or already assigned userId.
+ * Must not allow changing secret, createdAt, already assigned userId, or modifying an existing snapshot.
  * Must reject invalid updates and not modify the stored record on invalid updates.
  */
 export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): boolean {
@@ -415,7 +501,7 @@ export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): bo
     return false;
   }
 
-  // 8 & 9. Prevent changing immutable fields (secret, createdAt, or changing already assigned userId)
+  // Prevent changing immutable fields (secret, createdAt, or changing already assigned userId)
   if (updates.secret !== undefined && updates.secret !== current.secret) {
     return false;
   }
@@ -431,12 +517,27 @@ export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): bo
     }
   }
 
+  // Once a snapshot is created, no update can change its content, verses, profile, batch IDs, or verse IDs in batches.
+  if (current.snapshot !== null) {
+    if (updates.snapshot !== undefined) {
+      // Cannot replace or modify snapshot once created
+      if (JSON.stringify(updates.snapshot) !== JSON.stringify(current.snapshot)) {
+        return false;
+      }
+    }
+    // Also prohibit modifying intent batches/structure if snapshot exists and updates try to alter core migration payload
+    if (updates.batches !== undefined && JSON.stringify(updates.batches) !== JSON.stringify(current.batches)) {
+      return false;
+    }
+  }
+
   const candidate: InitialSyncIntent = {
     ...current,
     status: updates.status !== undefined ? updates.status : current.status,
     batches: updates.batches !== undefined ? updates.batches : current.batches,
     expectedBatchCount: updates.expectedBatchCount !== undefined ? updates.expectedBatchCount : current.expectedBatchCount,
     userId: updates.userId !== undefined ? updates.userId : current.userId,
+    snapshot: updates.snapshot !== undefined ? updates.snapshot : current.snapshot,
   };
 
   // Validate the resulting candidate record thoroughly before committing
@@ -447,3 +548,58 @@ export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): bo
 
   return saveInitialSyncIntent(sanitizedCandidate);
 }
+
+/**
+ * Creates and saves an immutable snapshot of local data for migration.
+ * Must be created from exact local data without default fallbacks or modifications.
+ */
+export function createInitialSyncSnapshot(): InitialSyncSnapshot | null {
+  const current = loadInitialSyncIntent();
+  if (!current) {
+    return null;
+  }
+  if (current.snapshot !== null) {
+    return null; // Snapshot already exists and cannot be overwritten
+  }
+
+  // Load exact local state without defaults or Math.max edits on raw input
+  let rawState: any = null;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      rawState = JSON.parse(raw);
+    }
+  } catch (e) {
+    return null;
+  }
+
+  if (!rawState || typeof rawState !== "object") {
+    return null;
+  }
+
+  const profile = sanitizeProfile(rawState.profile);
+  const verses = sanitizeVerses(rawState.verses);
+
+  const snapshot: InitialSyncSnapshot = {
+    profile,
+    verses,
+    batches: current.batches,
+    preparedAt: new Date().toISOString(),
+  };
+
+  const success = updateInitialSyncIntent({ snapshot });
+  return success ? snapshot : null;
+}
+
+/**
+ * Loads and validates the immutable snapshot from the current migration intent.
+ */
+export function loadInitialSyncSnapshot(): InitialSyncSnapshot | null {
+  const current = loadInitialSyncIntent();
+  if (!current || !current.snapshot) {
+    return null;
+  }
+  const sanitized = sanitizeInitialSyncIntent(current);
+  return sanitized ? sanitized.snapshot : null;
+}
+
