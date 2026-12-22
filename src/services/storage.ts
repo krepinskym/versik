@@ -643,6 +643,7 @@ export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): bo
 /**
  * Creates and saves an immutable snapshot of local data for migration.
  * Rule 1 & 6: Must not use sanitizeProfile(), sanitizeVerses(), DEFAULT_PROFILE, DEFAULT_VERSES, or automatic fallback/repair.
+ * Rule 1-3: Saves directly via localStorage.setItem without re-sanitizing profile and verses.
  */
 export function createInitialSyncSnapshot(): InitialSyncSnapshot | null {
   const current = loadInitialSyncIntent();
@@ -653,7 +654,6 @@ export function createInitialSyncSnapshot(): InitialSyncSnapshot | null {
     return null; // Snapshot already exists and cannot be overwritten
   }
 
-  // 2. Load raw state from localStorage using STORAGE_KEY
   let rawState: any = null;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -662,26 +662,21 @@ export function createInitialSyncSnapshot(): InitialSyncSnapshot | null {
     }
     rawState = JSON.parse(raw);
   } catch (e) {
-    // 3. If missing, cannot parse JSON, or not an object, return null
     return null;
   }
 
-  // 3. If rawState is not an object, return null
   if (!rawState || typeof rawState !== "object") {
     return null;
   }
 
-  // 4. Verify rawState.profile exists and is an object
   if (!rawState.profile || typeof rawState.profile !== "object") {
     return null;
   }
 
-  // 5. Verify rawState.verses is an actual array (empty array [] is valid)
   if (!Array.isArray(rawState.verses)) {
     return null;
   }
 
-  // 7. Copy profile and verses unmodified into independent objects
   const profileCopy = JSON.parse(JSON.stringify(rawState.profile));
   const versesCopy = JSON.parse(JSON.stringify(rawState.verses));
 
@@ -697,13 +692,8 @@ export function createInitialSyncSnapshot(): InitialSyncSnapshot | null {
     snapshot,
   };
 
-  const sanitized = sanitizeInitialSyncIntent(updatedIntent);
-  if (!sanitized) {
-    return null;
-  }
-
   try {
-    localStorage.setItem(INITIAL_SYNC_STORAGE_KEY, JSON.stringify(sanitized));
+    localStorage.setItem(INITIAL_SYNC_STORAGE_KEY, JSON.stringify(updatedIntent));
     return snapshot;
   } catch (e) {
     return null;
