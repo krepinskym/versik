@@ -2,7 +2,24 @@ import { Verse, UserProfile, VersikState, DailyActivityItem, GameModeStats } fro
 import { DEFAULT_PROFILE, DEFAULT_VERSES } from "@/data/defaultVerses";
 
 const STORAGE_KEY = "versik_app_state_v1";
+const INITIAL_SYNC_STORAGE_KEY = "versik_initial_sync_v1";
 const CURRENT_VERSION = 2;
+
+export type InitialSyncStatus = "pending" | "in_progress" | "completed";
+
+export interface InitialSyncBatch {
+  batchId: string;
+  verseIds: string[];
+}
+
+export interface InitialSyncIntent {
+  secret: string;
+  userId: string | null;
+  createdAt: string;
+  expectedBatchCount: number | null;
+  batches: InitialSyncBatch[];
+  status: InitialSyncStatus;
+}
 
 /**
  * Validates and repairs user profile data from raw storage, supporting migration from v1 to v2
@@ -97,7 +114,6 @@ export function sanitizeVerses(raw: unknown): Verse[] {
         correctCount: typeof v.correctCount === "number" && !isNaN(v.correctCount) ? Math.max(0, Math.floor(v.correctCount)) : 0,
         mistakesCount: typeof v.mistakesCount === "number" && !isNaN(v.mistakesCount) ? Math.max(0, Math.floor(v.mistakesCount)) : 0,
         lastPracticedAt: typeof v.lastPracticedAt === "string" ? v.lastPracticedAt : null,
-        createdAt: typeof v.createdAt === "string" ? v.createdAt : new Date().toISOString(),
       });
     }
 
@@ -183,4 +199,214 @@ export function calculateUpdatedStreak(currentStreak: number, currentMaxStreak: 
 
   const newMaxStreak = Math.max(currentMaxStreak, newStreak);
   return { newStreak, newMaxStreak, todayStr };
+}
+
+/**
+ * Helper to validate UUID format
+ */
+function isValidUUID(uuid: string): boolean {
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  return uuidRegex.test(uuid);
+}
+
+/**
+ * Sanitizes and validates raw InitialSyncIntent object
+ */
+function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
+  if (!raw || typeof raw !== "object") {
+    return null;
+  }
+
+  const p = raw as Partial<InitialSyncIntent>;
+
+  if (typeof p.secret !== "string" || !p.secret.trim()) {
+    return null;
+  }
+
+  if (typeof p.createdAt !== "string" || isNaN(Date.parse(p.createdAt))) {
+    return null;
+  }
+
+  if (p.status !== "pending" && p.status !== "in_progress" && p.status !== "completed") {
+    return null;
+  }
+
+  let userId: string | null = null;
+  if (p.userId !== null && p.userId !== undefined) {
+    if (typeof p.userId !== "string" || !isValidUUID(p.userId)) {
+      return null;
+    }
+    userId = p.userId;
+  }
+
+  let expectedBatchCount: number | null = null;
+  if (p.expectedBatchCount !== null && p.expectedBatchCount !== undefined) {
+    if (typeof p.expectedBatchCount !== "number" || isNaN(p.expectedBatchCount) || p.expectedBatchCount < 0 || p.expectedBatchCount > 1000) {
+      return null;
+    }
+    expectedBatchCount = Math.floor(p.expectedBatchCount);
+  }
+
+  const batches: InitialSyncBatch[] = [];
+  if (Array.isArray(p.batches)) {
+    if (p.batches.length > 1000) {
+      return null;
+    }
+    const seenBatchIds = new Set<string>();
+    const seenVerseIds = new Set<string>();
+
+    for (const b of p.batches) {
+      if (!b || typeof b !== "object") return null;
+      const batchObj = b as Partial<InitialSyncBatch>;
+
+      if (typeof batchObj.batchId !== "string" || !batchObj.batchId.trim()) {
+        return null;
+      }
+      const batchId = batchObj.batchId.trim();
+      if (seenBatchIds.has(batchId)) {
+        return null; // duplicate batchId
+      }
+      seenBatchIds.add(batchId);
+
+      if (!Array.isArray(batchObj.verseIds)) {
+        return null;
+      }
+
+      const verseIds: string[] = [];
+      for (const vId of batchObj.verseIds) {
+        if (typeof vId !== "string" || !vId.trim()) {
+          return null;
+        }
+        const cleanVId = vId.trim();
+        if (seenVerseIds.has(cleanVId)) {
+          return null; // duplicate local verseId across batches
+        }
+        seenVerseIds.add(cleanVId);
+        verseIds.push(cleanVId);
+      }
+
+      batches.push({
+        batchId,
+        verseIds,
+      });
+    }
+  }
+
+  return {
+    secret: p.secret.trim(),
+    userId,
+    createdAt: p.createdAt,
+    expectedBatchCount,
+    batches,
+    status: p.status,
+  };
+}
+
+/**
+ * 1. loadInitialSyncIntent()
+ * Loads and validates the initial sync intent from separate storage.
+ * Returns null on corrupted or invalid data, never creates a new intent automatically.
+ */
+export function loadInitialSyncIntent(): InitialSyncIntent | null {
+  try {
+    const raw = localStorage.getItem(INITIAL_SYNC_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw);
+    return sanitizeInitialSyncIntent(parsed);
+  } catch (error) {
+    // Never output secret to console
+    return null;
+  }
+}
+
+/**
+ * 2. saveInitialSyncIntent(intent)
+ * Safely saves the sync intent. Returns true on success, false on failure without pretending success.
+ */
+export function saveInitialSyncIntent(intent: InitialSyncIntent): boolean {
+  const sanitized = sanitizeInitialSyncIntent(intent);
+  if (!sanitized) {
+    return false;
+  }
+  try {
+    const payload = JSON.stringify(sanitized);
+    localStorage.setItem(INITIAL_SYNC_STORAGE_KEY, payload);
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+/**
+ * 3. clearInitialSyncIntent()
+ * Removes only the separate migration intent. Must not remove main local app data.
+ */
+export function clearInitialSyncIntent(): void {
+  try {
+    localStorage.removeItem(INITIAL_SYNC_STORAGE_KEY);
+  } catch (error) {
+    // Ignore error
+  }
+}
+
+/**
+ * 4. bindInitialSyncIntentToUser(userId)
+ * Binds an unassigned intent to a specific user UUID.
+ * Must not allow changing an already assigned userId to a different UUID.
+ */
+export function bindInitialSyncIntentToUser(userId: string): boolean {
+  if (!userId || typeof userId !== "string" || !isValidUUID(userId)) {
+    return false;
+  }
+
+  const current = loadInitialSyncIntent();
+  if (!current) {
+    return false;
+  }
+
+  if (current.userId !== null && current.userId !== userId) {
+    return false; // Already bound to a different user
+  }
+
+  current.userId = userId;
+  return saveInitialSyncIntent(current);
+}
+
+/**
+ * 5. updateInitialSyncIntent(updates)
+ * Safely updates migration status and batches list.
+ * Must not allow changing secret, createdAt, or already assigned userId.
+ */
+export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): boolean {
+  const current = loadInitialSyncIntent();
+  if (!current) {
+    return false;
+  }
+
+  // Prevent changing immutable fields (secret, createdAt, or changing non-null userId)
+  if (updates.secret !== undefined && updates.secret !== current.secret) {
+    return false;
+  }
+  if (updates.createdAt !== undefined && updates.createdAt !== current.createdAt) {
+    return false;
+  }
+  if (updates.userId !== undefined && updates.userId !== current.userId) {
+    if (current.userId !== null && updates.userId !== current.userId) {
+      return false;
+    }
+    if (updates.userId !== null && (typeof updates.userId !== "string" || !isValidUUID(updates.userId))) {
+      return false;
+    }
+  }
+
+  const merged: InitialSyncIntent = {
+    ...current,
+    status: updates.status !== undefined ? updates.status : current.status,
+    batches: updates.batches !== undefined ? updates.batches : current.batches,
+    expectedBatchCount: updates.expectedBatchCount !== undefined ? updates.expectedBatchCount : current.expectedBatchCount,
+  };
+
+  return saveInitialSyncIntent(merged);
 }
