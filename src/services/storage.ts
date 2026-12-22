@@ -210,6 +210,17 @@ function isValidUUID(uuid: string): boolean {
 }
 
 /**
+ * Helper to validate strict ISO 8601 date time string
+ */
+function isValidISODateTime(str: string): boolean {
+  if (typeof str !== "string") return false;
+  const isoRegex = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+  if (!isoRegex.test(str)) return false;
+  const parsed = Date.parse(str);
+  return !isNaN(parsed);
+}
+
+/**
  * Sanitizes and validates raw InitialSyncIntent object
  */
 function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
@@ -219,11 +230,13 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
 
   const p = raw as Partial<InitialSyncIntent>;
 
-  if (typeof p.secret !== "string" || !p.secret.trim()) {
+  // 1. secret must be exactly 64 chars matching /^[0-9a-f]{64}$/
+  if (typeof p.secret !== "string" || !/^[0-9a-f]{64}$/.test(p.secret)) {
     return null;
   }
 
-  if (typeof p.createdAt !== "string" || isNaN(Date.parse(p.createdAt))) {
+  // 5. createdAt must be a valid ISO date time string
+  if (typeof p.createdAt !== "string" || !isValidISODateTime(p.createdAt)) {
     return null;
   }
 
@@ -231,6 +244,7 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
     return null;
   }
 
+  // Validating userId
   let userId: string | null = null;
   if (p.userId !== null && p.userId !== undefined) {
     if (typeof p.userId !== "string" || !isValidUUID(p.userId)) {
@@ -239,61 +253,76 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
     userId = p.userId;
   }
 
+  // 2. expectedBatchCount must be a safe integer in range 0-1000 (no auto-rounding)
   let expectedBatchCount: number | null = null;
   if (p.expectedBatchCount !== null && p.expectedBatchCount !== undefined) {
-    if (typeof p.expectedBatchCount !== "number" || isNaN(p.expectedBatchCount) || p.expectedBatchCount < 0 || p.expectedBatchCount > 1000) {
+    if (
+      typeof p.expectedBatchCount !== "number" ||
+      !Number.isInteger(p.expectedBatchCount) ||
+      p.expectedBatchCount < 0 ||
+      p.expectedBatchCount > 1000
+    ) {
       return null;
     }
-    expectedBatchCount = Math.floor(p.expectedBatchCount);
+    expectedBatchCount = p.expectedBatchCount;
+  }
+
+  // 4. batches must be an actual array. Missing or invalid means rejection.
+  if (!Array.isArray(p.batches)) {
+    return null;
+  }
+  if (p.batches.length > 1000) {
+    return null;
   }
 
   const batches: InitialSyncBatch[] = [];
-  if (Array.isArray(p.batches)) {
-    if (p.batches.length > 1000) {
+  const seenBatchIds = new Set<string>();
+  const seenVerseIds = new Set<string>();
+
+  for (const b of p.batches) {
+    if (!b || typeof b !== "object") return null;
+    const batchObj = b as Partial<InitialSyncBatch>;
+
+    // 3. each batchId must be a valid UUID
+    if (typeof batchObj.batchId !== "string" || !isValidUUID(batchObj.batchId)) {
       return null;
     }
-    const seenBatchIds = new Set<string>();
-    const seenVerseIds = new Set<string>();
-
-    for (const b of p.batches) {
-      if (!b || typeof b !== "object") return null;
-      const batchObj = b as Partial<InitialSyncBatch>;
-
-      if (typeof batchObj.batchId !== "string" || !batchObj.batchId.trim()) {
-        return null;
-      }
-      const batchId = batchObj.batchId.trim();
-      if (seenBatchIds.has(batchId)) {
-        return null; // duplicate batchId
-      }
-      seenBatchIds.add(batchId);
-
-      if (!Array.isArray(batchObj.verseIds)) {
-        return null;
-      }
-
-      const verseIds: string[] = [];
-      for (const vId of batchObj.verseIds) {
-        if (typeof vId !== "string" || !vId.trim()) {
-          return null;
-        }
-        const cleanVId = vId.trim();
-        if (seenVerseIds.has(cleanVId)) {
-          return null; // duplicate local verseId across batches
-        }
-        seenVerseIds.add(cleanVId);
-        verseIds.push(cleanVId);
-      }
-
-      batches.push({
-        batchId,
-        verseIds,
-      });
+    const batchId = batchObj.batchId;
+    if (seenBatchIds.has(batchId)) {
+      return null; // duplicate batchId
     }
+    seenBatchIds.add(batchId);
+
+    if (!Array.isArray(batchObj.verseIds)) {
+      return null;
+    }
+
+    // 6. each batch can contain a maximum of 100 different verseIds
+    if (batchObj.verseIds.length > 100) {
+      return null;
+    }
+
+    const verseIds: string[] = [];
+    for (const vId of batchObj.verseIds) {
+      if (typeof vId !== "string" || !vId.trim()) {
+        return null;
+      }
+      const cleanVId = vId.trim();
+      if (seenVerseIds.has(cleanVId)) {
+        return null; // 7. duplicate local verseId across batches
+      }
+      seenVerseIds.add(cleanVId);
+      verseIds.push(cleanVId);
+    }
+
+    batches.push({
+      batchId,
+      verseIds,
+    });
   }
 
   return {
-    secret: p.secret.trim(),
+    secret: p.secret,
     userId,
     createdAt: p.createdAt,
     expectedBatchCount,
@@ -378,6 +407,7 @@ export function bindInitialSyncIntentToUser(userId: string): boolean {
  * 5. updateInitialSyncIntent(updates)
  * Safely updates migration status and batches list.
  * Must not allow changing secret, createdAt, or already assigned userId.
+ * Must reject invalid updates and not modify the stored record on invalid updates.
  */
 export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): boolean {
   const current = loadInitialSyncIntent();
@@ -385,7 +415,7 @@ export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): bo
     return false;
   }
 
-  // Prevent changing immutable fields (secret, createdAt, or changing non-null userId)
+  // 8 & 9. Prevent changing immutable fields (secret, createdAt, or changing already assigned userId)
   if (updates.secret !== undefined && updates.secret !== current.secret) {
     return false;
   }
@@ -393,20 +423,27 @@ export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): bo
     return false;
   }
   if (updates.userId !== undefined && updates.userId !== current.userId) {
-    if (current.userId !== null && updates.userId !== current.userId) {
-      return false;
+    if (current.userId !== null) {
+      return false; // Already assigned userId cannot be changed
     }
     if (updates.userId !== null && (typeof updates.userId !== "string" || !isValidUUID(updates.userId))) {
       return false;
     }
   }
 
-  const merged: InitialSyncIntent = {
+  const candidate: InitialSyncIntent = {
     ...current,
     status: updates.status !== undefined ? updates.status : current.status,
     batches: updates.batches !== undefined ? updates.batches : current.batches,
     expectedBatchCount: updates.expectedBatchCount !== undefined ? updates.expectedBatchCount : current.expectedBatchCount,
+    userId: updates.userId !== undefined ? updates.userId : current.userId,
   };
 
-  return saveInitialSyncIntent(merged);
+  // Validate the resulting candidate record thoroughly before committing
+  const sanitizedCandidate = sanitizeInitialSyncIntent(candidate);
+  if (!sanitizedCandidate) {
+    return false;
+  }
+
+  return saveInitialSyncIntent(sanitizedCandidate);
 }
