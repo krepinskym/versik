@@ -8,8 +8,7 @@ export interface Verse {
   correctCount: number;
   mistakesCount: number;
   lastPracticedAt: string | null; // ISO timestamp
-  createdAt?: string;
-}
+ }
 
 export interface DailyActivityItem {
   date: string; // YYYY-MM-DD
