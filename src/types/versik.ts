@@ -8,6 +8,7 @@ export interface Verse {
   correctCount: number;
   mistakesCount: number;
   lastPracticedAt: string | null; // ISO timestamp
+  createdAt?: string; // ISO timestamp
  }
 
 export interface DailyActivityItem {
