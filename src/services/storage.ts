@@ -368,40 +368,114 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
     if (typeof snap.preparedAt !== "string" || !isValidISODateTime(snap.preparedAt)) {
       return null;
     }
-    const sanitizedProfile = sanitizeProfile(snap.profile);
-    const sanitizedVerses = sanitizeVerses(snap.verses);
-    
-    if (!Array.isArray(snap.batches) || snap.batches.length > 1000) {
+
+    if (!snap.profile || typeof snap.profile !== "object") {
       return null;
     }
-    const snapBatches: InitialSyncBatch[] = [];
-    const snapBatchIds = new Set<string>();
-    const snapVerseIds = new Set<string>();
+    // Verify profile structure strictly without fallback
+    const rawProf = snap.profile as Partial<UserProfile>;
+    if (
+      typeof rawProf.hearts !== "number" ||
+      typeof rawProf.maxHearts !== "number" ||
+      typeof rawProf.xp !== "number" ||
+      typeof rawProf.streak !== "number" ||
+      typeof rawProf.maxStreak !== "number" ||
+      typeof rawProf.updatedAt !== "string" ||
+      !isValidISODateTime(rawProf.updatedAt) ||
+      !rawProf.dailyActivity ||
+      typeof rawProf.dailyActivity !== "object" ||
+      !rawProf.gameModeStats ||
+      typeof rawProf.gameModeStats !== "object"
+    ) {
+      return null;
+    }
 
-    for (const sb of snap.batches) {
-      if (!sb || typeof sb !== "object") return null;
-      const sbo = sb as Partial<InitialSyncBatch>;
-      if (typeof sbo.batchId !== "string" || !isValidUUID(sbo.batchId)) return null;
-      const sBid = sbo.batchId;
-      if (snapBatchIds.has(sBid)) return null;
-      snapBatchIds.add(sBid);
-
-      if (!Array.isArray(sbo.verseIds) || sbo.verseIds.length > 100) return null;
-      const sVIds: string[] = [];
-      for (const svId of sbo.verseIds) {
-        if (typeof svId !== "string" || !svId.trim()) return null;
-        const cleanSvId = svId.trim();
-        if (snapVerseIds.has(cleanSvId)) return null;
-        snapVerseIds.add(cleanSvId);
-        sVIds.push(cleanSvId);
+    if (!Array.isArray(snap.verses)) {
+      return null;
+    }
+    const snapVerses: Verse[] = [];
+    const intentVerseIds = new Set<string>();
+    for (const b of batches) {
+      for (const vId of b.verseIds) {
+        intentVerseIds.add(vId);
       }
-      snapBatches.push({ batchId: sBid, verseIds: sVIds });
+    }
+
+    const snapshotVerseIds = new Set<string>();
+    for (const vItem of snap.verses) {
+      if (!vItem || typeof vItem !== "object") return null;
+      const v = vItem as Partial<Verse>;
+      if (typeof v.id !== "string" || !v.id.trim()) return null;
+      if (typeof v.reference !== "string" || !v.reference.trim()) return null;
+      if (typeof v.text !== "string" || !v.text.trim()) return null;
+      if (typeof v.translation !== "string" || !v.translation.trim()) return null;
+      if (typeof v.category !== "string" || !v.category.trim()) return null;
+      if (typeof v.masteryLevel !== "number" || v.masteryLevel < 1 || v.masteryLevel > 5) return null;
+      if (typeof v.correctCount !== "number" || v.correctCount < 0) return null;
+      if (typeof v.mistakesCount !== "number" || v.mistakesCount < 0) return null;
+      if (v.lastPracticedAt !== null && (typeof v.lastPracticedAt !== "string" || !isValidISODateTime(v.lastPracticedAt))) return null;
+      if (v.createdAt !== undefined && (typeof v.createdAt !== "string" || !isValidISODateTime(v.createdAt))) return null;
+
+      const cleanId = v.id.trim();
+      if (snapshotVerseIds.has(cleanId)) return null; // duplicate verse in snapshot
+      snapshotVerseIds.add(cleanId);
+
+      const cleanedVerse: Verse = {
+        id: cleanId,
+        reference: v.reference.trim(),
+        text: v.text.trim(),
+        translation: v.translation.trim(),
+        category: v.category.trim(),
+        masteryLevel: v.masteryLevel,
+        correctCount: v.correctCount,
+        mistakesCount: v.mistakesCount,
+        lastPracticedAt: v.lastPracticedAt,
+      };
+      if (v.createdAt !== undefined) {
+        cleanedVerse.createdAt = v.createdAt;
+      }
+      snapVerses.push(cleanedVerse);
+    }
+
+    // Verify snapshot batches match intent batches exactly and cover all verses precisely once without duplicates or unknown IDs
+    if (!Array.isArray(snap.batches) || snap.batches.length !== batches.length) {
+      return null;
+    }
+
+    const snapBatchIds = new Set<string>();
+    const coveredVerseIds = new Set<string>();
+
+    for (let i = 0; i < snap.batches.length; i++) {
+      const sb = snap.batches[i];
+      const ib = batches[i];
+      if (!sb || typeof sb !== "object") return null;
+      if (sb.batchId !== ib.batchId) return null;
+      if (!Array.isArray(sb.verseIds) || sb.verseIds.length !== ib.verseIds.length) return null;
+
+      if (snapBatchIds.has(sb.batchId)) return null;
+      snapBatchIds.add(sb.batchId);
+
+      for (let j = 0; j < sb.verseIds.length; j++) {
+        const svId = sb.verseIds[j];
+        const ivId = ib.verseIds[j];
+        if (svId !== ivId) return null;
+
+        const cleanSvId = svId.trim();
+        if (!snapshotVerseIds.has(cleanSvId)) return null; // unknown verse id in batch
+        if (coveredVerseIds.has(cleanSvId)) return null; // duplicate coverage
+        coveredVerseIds.add(cleanSvId);
+      }
+    }
+
+    // Every verse in snapshot must be covered by batches, and every batch verse must exist in snapshot verses
+    if (coveredVerseIds.size !== snapshotVerseIds.size || snapshotVerseIds.size !== snapVerses.length) {
+      return null;
     }
 
     snapshot = {
-      profile: sanitizedProfile,
-      verses: sanitizedVerses,
-      batches: snapBatches,
+      profile: JSON.parse(JSON.stringify(snap.profile)),
+      verses: snapVerses,
+      batches: JSON.parse(JSON.stringify(batches)),
       preparedAt: snap.preparedAt,
     };
   }
@@ -439,8 +513,21 @@ export function loadInitialSyncIntent(): InitialSyncIntent | null {
 /**
  * 2. saveInitialSyncIntent(intent)
  * Safely saves the sync intent. Returns true on success, false on failure without pretending success.
+ * Rule 6: saveInitialSyncIntent() must not overwrite an existing snapshot with another snapshot or remove it.
  */
 export function saveInitialSyncIntent(intent: InitialSyncIntent): boolean {
+  const current = loadInitialSyncIntent();
+  if (current && current.snapshot !== null) {
+    if (!intent.snapshot) {
+      // Cannot remove existing snapshot
+      return false;
+    }
+    if (JSON.stringify(intent.snapshot) !== JSON.stringify(current.snapshot)) {
+      // Cannot replace existing snapshot with a different snapshot
+      return false;
+    }
+  }
+
   const sanitized = sanitizeInitialSyncIntent(intent);
   if (!sanitized) {
     return false;
@@ -492,7 +579,8 @@ export function bindInitialSyncIntentToUser(userId: string): boolean {
 /**
  * 5. updateInitialSyncIntent(updates)
  * Safely updates migration status and batches list.
- * Must not allow changing secret, createdAt, already assigned userId, or modifying an existing snapshot.
+ * Must not allow changing secret, createdAt, already assigned userId, or modifying/replacing/removing an existing snapshot.
+ * Rule 7: updateInitialSyncIntent must not allow creating a snapshot via updates.snapshot.
  * Must reject invalid updates and not modify the stored record on invalid updates.
  */
 export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): boolean {
@@ -517,15 +605,18 @@ export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): bo
     }
   }
 
-  // Once a snapshot is created, no update can change its content, verses, profile, batch IDs, or verse IDs in batches.
-  if (current.snapshot !== null) {
+  // Rule 7: updateInitialSyncIntent must not allow creating a snapshot if none existed, nor changing an existing snapshot.
+  if (current.snapshot === null) {
+    if (updates.snapshot !== undefined && updates.snapshot !== null) {
+      return false; // Cannot create snapshot via updateInitialSyncIntent
+    }
+  } else {
+    // Once a snapshot exists, no update can change, replace, or remove its content.
     if (updates.snapshot !== undefined) {
-      // Cannot replace or modify snapshot once created
-      if (JSON.stringify(updates.snapshot) !== JSON.stringify(current.snapshot)) {
+      if (updates.snapshot === null || JSON.stringify(updates.snapshot) !== JSON.stringify(current.snapshot)) {
         return false;
       }
     }
-    // Also prohibit modifying intent batches/structure if snapshot exists and updates try to alter core migration payload
     if (updates.batches !== undefined && JSON.stringify(updates.batches) !== JSON.stringify(current.batches)) {
       return false;
     }
@@ -551,7 +642,8 @@ export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): bo
 
 /**
  * Creates and saves an immutable snapshot of local data for migration.
- * Must be created from exact local data without default fallbacks or modifications.
+ * Rule 1: Must not use sanitizeProfile() or sanitizeVerses() to create the snapshot.
+ * Reads raw local state and verifies complete and valid profile and verses array without defaults.
  */
 export function createInitialSyncSnapshot(): InitialSyncSnapshot | null {
   const current = loadInitialSyncIntent();
@@ -562,7 +654,6 @@ export function createInitialSyncSnapshot(): InitialSyncSnapshot | null {
     return null; // Snapshot already exists and cannot be overwritten
   }
 
-  // Load exact local state without defaults or Math.max edits on raw input
   let rawState: any = null;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -577,18 +668,108 @@ export function createInitialSyncSnapshot(): InitialSyncSnapshot | null {
     return null;
   }
 
-  const profile = sanitizeProfile(rawState.profile);
-  const verses = sanitizeVerses(rawState.verses);
+  // Verify raw profile strictly without defaults or fallbacks
+  const rawProf = rawState.profile;
+  if (!rawProf || typeof rawProf !== "object") {
+    return null;
+  }
+  if (
+    typeof rawProf.hearts !== "number" ||
+    typeof rawProf.maxHearts !== "number" ||
+    typeof rawProf.xp !== "number" ||
+    typeof rawProf.streak !== "number" ||
+    typeof rawProf.maxStreak !== "number" ||
+    typeof rawProf.updatedAt !== "string" ||
+    !isValidISODateTime(rawProf.updatedAt) ||
+    !rawProf.dailyActivity ||
+    typeof rawProf.dailyActivity !== "object" ||
+    !rawProf.gameModeStats ||
+    typeof rawProf.gameModeStats !== "object"
+  ) {
+    return null;
+  }
+
+  // Verify raw verses strictly without default fallback (even empty array [] is valid)
+  const rawVerses = rawState.verses;
+  if (!Array.isArray(rawVerses)) {
+    return null;
+  }
+
+  const snapshotVerses: Verse[] = [];
+  const snapshotVerseIds = new Set<string>();
+
+  for (const vItem of rawVerses) {
+    if (!vItem || typeof vItem !== "object") return null;
+    const v = vItem as Partial<Verse>;
+    if (typeof v.id !== "string" || !v.id.trim()) return null;
+    if (typeof v.reference !== "string" || !v.reference.trim()) return null;
+    if (typeof v.text !== "string" || !v.text.trim()) return null;
+    if (typeof v.translation !== "string" || !v.translation.trim()) return null;
+    if (typeof v.category !== "string" || !v.category.trim()) return null;
+    if (typeof v.masteryLevel !== "number" || v.masteryLevel < 1 || v.masteryLevel > 5) return null;
+    if (typeof v.correctCount !== "number" || v.correctCount < 0) return null;
+    if (typeof v.mistakesCount !== "number" || v.mistakesCount < 0) return null;
+    if (v.lastPracticedAt !== null && (typeof v.lastPracticedAt !== "string" || !isValidISODateTime(v.lastPracticedAt))) return null;
+    if (v.createdAt !== undefined && (typeof v.createdAt !== "string" || !isValidISODateTime(v.createdAt))) return null;
+
+    const cleanId = v.id.trim();
+    if (snapshotVerseIds.has(cleanId)) return null;
+    snapshotVerseIds.add(cleanId);
+
+    const cleanedVerse: Verse = {
+      id: cleanId,
+      reference: v.reference.trim(),
+      text: v.text.trim(),
+      translation: v.translation.trim(),
+      category: v.category.trim(),
+      masteryLevel: v.masteryLevel,
+      correctCount: v.correctCount,
+      mistakesCount: v.mistakesCount,
+      lastPracticedAt: v.lastPracticedAt,
+    };
+    if (v.createdAt !== undefined) {
+      cleanedVerse.createdAt = v.createdAt;
+    }
+    snapshotVerses.push(cleanedVerse);
+  }
+
+  // Ensure batches cover all snapshot verses precisely without duplicates or unknown IDs
+  const coveredVerseIds = new Set<string>();
+  for (const b of current.batches) {
+    for (const vId of b.verseIds) {
+      const cleanVId = vId.trim();
+      if (!snapshotVerseIds.has(cleanVId)) return null;
+      if (coveredVerseIds.has(cleanVId)) return null;
+      coveredVerseIds.add(cleanVId);
+    }
+  }
+  if (coveredVerseIds.size !== snapshotVerseIds.size || snapshotVerseIds.size !== snapshotVerses.length) {
+    return null;
+  }
 
   const snapshot: InitialSyncSnapshot = {
-    profile,
-    verses,
-    batches: current.batches,
+    profile: JSON.parse(JSON.stringify(rawProf)),
+    verses: snapshotVerses,
+    batches: JSON.parse(JSON.stringify(current.batches)),
     preparedAt: new Date().toISOString(),
   };
 
-  const success = updateInitialSyncIntent({ snapshot });
-  return success ? snapshot : null;
+  const updatedIntent: InitialSyncIntent = {
+    ...current,
+    snapshot,
+  };
+
+  const sanitized = sanitizeInitialSyncIntent(updatedIntent);
+  if (!sanitized) {
+    return null;
+  }
+
+  try {
+    localStorage.setItem(INITIAL_SYNC_STORAGE_KEY, JSON.stringify(sanitized));
+    return snapshot;
+  } catch (e) {
+    return null;
+  }
 }
 
 /**
