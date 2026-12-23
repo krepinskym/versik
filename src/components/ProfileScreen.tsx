@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useVersik } from "@/context/VersikContext";
 import { supabase } from "@/integrations/supabase/client";
+import { loadInitialSyncIntent, createInitialSyncIntent } from "@/services/storage";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -60,6 +61,16 @@ export function ProfileScreen() {
 
     try {
       if (isSignUp) {
+        let intent = loadInitialSyncIntent();
+        if (!intent) {
+          intent = await createInitialSyncIntent();
+          if (!intent) {
+            setErrorMessage("Nepodařilo se připravit synchronizační intent pro registraci. Zkuste to prosím znovu.");
+            setLoading(false);
+            return;
+          }
+        }
+
         const callbackUrl = new URL("/", window.location.origin).href;
         const { data, error } = await supabase.auth.signUp({
           email: trimmedEmail,
