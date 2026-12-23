@@ -169,8 +169,6 @@ export function loadLocalState(): VersikState {
 
 /**
  * Save full state to localStorage safely
- * NOTE: Původní synchronní saveLocalState zatím ponecháváme, protože jeho nahrazení bude samostatný krok při zapojení persistence do Reactu. 
- * Zatím není bezpečným mechanismem pro běžné ukládání aplikace (nemá OCC, zámky ani frontu).
  */
 export function loadLocalStateSafeFallbackNotice() {
   // Documentation note: saveLocalState is synchronous and unmanaged by OCC/WebLocks.
@@ -214,6 +212,16 @@ export interface PersistenceSession {
    * Updates the last confirmed JSON string identity in this session and sets state to "ready".
    */
   setLastConfirmedJson(json: string | null): void;
+
+  /**
+   * Returns true if session is blocked.
+   */
+  isBlocked(): boolean;
+
+  /**
+   * Sets session block flag to true.
+   */
+  block(): void;
 }
 
 export interface LocalStateLoadResult {
@@ -224,8 +232,6 @@ export interface LocalStateLoadResult {
 
 /**
  * Creates a standalone persistence session instance with explicit initialization state tracking.
- * Distinguishes uninitialized state, successfully loaded JSON string, successfully loaded empty storage (null),
- * and read error (which sets state to "error" and must never be interpreted as empty storage).
  */
 export function createPersistenceSession(
   initialBaseline: string | null = null,
@@ -233,6 +239,7 @@ export function createPersistenceSession(
 ): PersistenceSession {
   let sessionState: PersistenceSessionState = initialState;
   let lastConfirmedJson: string | null = initialBaseline;
+  let blocked = false;
 
   const init = () => {
     if (sessionState !== "uninitialized") return;
@@ -262,6 +269,13 @@ export function createPersistenceSession(
     setLastConfirmedJson(json: string | null) {
       sessionState = "ready";
       lastConfirmedJson = json;
+    },
+    isBlocked() {
+      init();
+      return blocked || sessionState === "error";
+    },
+    block() {
+      blocked = true;
     },
   };
 }
@@ -343,22 +357,30 @@ export function saveLocalStateSafe(
   session: PersistenceSession
 ): Promise<PersistenceSaveResult> {
   const task = async (): Promise<PersistenceSaveResult> => {
-    // 9. Check Web Locks API availability
-    if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
-      return { status: "no_web_locks" };
+    const fail = (status: PersistenceSaveResultStatus): PersistenceSaveResult => {
+      session.block();
+      return { status };
+    };
+
+    // 1. Check if session is already blocked at the start of task
+    if (session.isBlocked()) {
+      return fail("error");
     }
 
-    // 4. Verify session state is "ready" before OCC check
+    if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
+      return fail("no_web_locks");
+    }
+
     const currentSessionState = session.getState();
     if (currentSessionState === "error") {
-      return { status: "error" };
+      return fail("error");
     }
 
     let newJson: string;
     try {
       newJson = JSON.stringify(state);
     } catch {
-      return { status: "error" };
+      return fail("error");
     }
 
     try {
@@ -366,25 +388,30 @@ export function saveLocalStateSafe(
         "versik_state_write",
         { mode: "exclusive" },
         async () => {
+          // Check block again right inside Web Lock callback, before OCC check and write
+          if (session.isBlocked()) {
+            return fail("error");
+          }
+
           let currentJson: string | null = null;
           try {
             currentJson = localStorage.getItem(STORAGE_KEY);
           } catch {
-            return { status: "error" };
+            return fail("error");
           }
 
           const sessionLastJson = session.getLastConfirmedJson();
 
           // OCC check: Compare original JSON string precisely against session last confirmed JSON.
           if (currentJson !== sessionLastJson) {
-            return { status: "conflict" };
+            return fail("conflict");
           }
 
           // Save new JSON to localStorage
           try {
             localStorage.setItem(STORAGE_KEY, newJson);
           } catch {
-            return { status: "error" };
+            return fail("error");
           }
 
           // Update session identity only upon successful write
@@ -394,11 +421,11 @@ export function saveLocalStateSafe(
         }
       );
     } catch {
-      return { status: "error" };
+      return fail("error");
     }
   };
 
-  // 8. FIFO queue execution: chain tasks so previous errors do not break subsequent queue execution
+  // FIFO queue execution: chain tasks so previous errors do not break subsequent queue execution
   const promise = queueTail.then(
     () => task(),
     () => task()
@@ -815,7 +842,6 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
 
 /**
  * Vytvoří a bezpečně uloží nový registrační záměr (InitialSyncIntent) pro počáteční synchronizaci.
- * Využívá Web Locks API k ochraně proti souběžnému spuštění napříč kartami prohlížeče.
  */
 export async function createInitialSyncIntent(): Promise<InitialSyncIntent | null> {
   try {
@@ -824,13 +850,11 @@ export async function createInitialSyncIntent(): Promise<InitialSyncIntent | nul
     }
 
     return await navigator.locks.request("versik_initial_sync_creation", { mode: "exclusive" }, async () => {
-      // 1. Zkontroluj, zda již existuje platný intent uvnitř zámku
       const existing = loadInitialSyncIntent();
       if (existing !== null) {
         return null;
       }
 
-      // 2. Vygeneruj 32 náhodných bajtů pomocí crypto.getRandomValues()
       if (typeof crypto === "undefined" || typeof crypto.getRandomValues !== "function") {
         return null;
       }
@@ -838,7 +862,6 @@ export async function createInitialSyncIntent(): Promise<InitialSyncIntent | nul
       const randomBytes = new Uint8Array(32);
       crypto.getRandomValues(randomBytes);
 
-      // Převeď bajty na přesně 64 znaků lowercase hexadecimal string
       let secret = "";
       for (let i = 0; i < randomBytes.length; i++) {
         const hex = randomBytes[i].toString(16).padStart(2, "0");
@@ -849,7 +872,6 @@ export async function createInitialSyncIntent(): Promise<InitialSyncIntent | nul
         return null;
       }
 
-      // 3. Vytvoř nový objekt InitialSyncIntent
       const newIntent: InitialSyncIntent = {
         secret,
         userId: null,
@@ -860,13 +882,11 @@ export async function createInitialSyncIntent(): Promise<InitialSyncIntent | nul
         snapshot: null,
       };
 
-      // 4. Ověř integritu před uložením a ulož pomocí saveInitialSyncIntent()
       const saved = saveInitialSyncIntent(newIntent);
       if (!saved) {
         return null;
       }
 
-      // 5. Vrať vytvořený intent při úspěchu
       return newIntent;
     });
   } catch {
@@ -875,9 +895,7 @@ export async function createInitialSyncIntent(): Promise<InitialSyncIntent | nul
 }
 
 /**
- * 1. loadInitialSyncIntent()
  * Loads and validates the initial sync intent from separate storage.
- * Returns null on corrupted or invalid data, never creates a new intent automatically.
  */
 export function loadInitialSyncIntent(): InitialSyncIntent | null {
   try {
@@ -893,9 +911,7 @@ export function loadInitialSyncIntent(): InitialSyncIntent | null {
 }
 
 /**
- * 2. saveInitialSyncIntent(intent)
- * Safely saves the sync intent. Returns true on success, false on failure without pretending success.
- * Rule 6: saveInitialSyncIntent() must not overwrite an existing snapshot with another snapshot or remove it.
+ * Safely saves the sync intent.
  */
 export function saveInitialSyncIntent(intent: InitialSyncIntent): boolean {
   try {
@@ -940,8 +956,7 @@ export function saveInitialSyncIntent(intent: InitialSyncIntent): boolean {
 }
 
 /**
- * 3. clearInitialSyncIntent()
- * Removes only the separate migration intent if completed and valid. Must not remove main local app data.
+ * Removes only the separate migration intent if completed and valid.
  */
 export function clearInitialSyncIntent(): void {
   try {
@@ -971,9 +986,7 @@ export function clearInitialSyncIntent(): void {
 }
 
 /**
- * 4. bindInitialSyncIntentToUser(userId)
  * Binds an unassigned intent to a specific user UUID.
- * Must not allow changing an already assigned userId to a different UUID.
  */
 export function bindInitialSyncIntentToUser(userId: string): boolean {
   if (!userId || typeof userId !== "string" || !isValidUUID(userId)) {
@@ -994,9 +1007,7 @@ export function bindInitialSyncIntentToUser(userId: string): boolean {
 }
 
 /**
- * 5. updateInitialSyncIntent(updates)
  * Safely updates migration status and batches list.
- * Must not allow changing secret, createdAt, already assigned userId, or modifying/replacing/removing an existing snapshot.
  */
 export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): boolean {
   const current = loadInitialSyncIntent();
