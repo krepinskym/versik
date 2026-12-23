@@ -245,7 +245,6 @@ function isValidISODateTime(str: string): boolean {
   if (minute < 0 || minute > 59) return false;
   if (second < 0 || second > 59) return false;
 
-  // Check days in month / leap year
   const daysInMonths = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
   const isLeap = (year % 4 === 0 && year % 100 !== 0) || (year % 400 === 0);
   if (isLeap) {
@@ -293,12 +292,10 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
 
   const p = raw as Partial<InitialSyncIntent>;
 
-  // 1. secret must be exactly 64 chars matching /^[0-9a-f]{64}$/
   if (typeof p.secret !== "string" || !/^[0-9a-f]{64}$/.test(p.secret)) {
     return null;
   }
 
-  // createdAt must be a valid ISO date time string
   if (typeof p.createdAt !== "string" || !isValidISODateTime(p.createdAt)) {
     return null;
   }
@@ -307,7 +304,6 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
     return null;
   }
 
-  // Validating userId
   let userId: string | null = null;
   if (p.userId !== null && p.userId !== undefined) {
     if (typeof p.userId !== "string" || !isValidUUID(p.userId)) {
@@ -316,7 +312,6 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
     userId = p.userId;
   }
 
-  // expectedBatchCount must be a safe integer in range 0-1000 (no auto-rounding)
   let expectedBatchCount: number | null = null;
   if (p.expectedBatchCount !== null && p.expectedBatchCount !== undefined) {
     if (
@@ -330,7 +325,6 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
     expectedBatchCount = p.expectedBatchCount;
   }
 
-  // batches must be an actual array. Missing or invalid means rejection.
   if (!Array.isArray(p.batches)) {
     return null;
   }
@@ -365,11 +359,6 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
 
     const verseIds: string[] = [];
     for (const vId of batchObj.verseIds) {
-      // 4. Fix batch verseIds validation:
-      // - Do not use trim() to modify identifier.
-      // - Reject empty or whitespace-only IDs.
-      // - Reject IDs containing surrounding whitespace (vId !== vId.trim()).
-      // - Store exact original vId in resulting array.
       if (typeof vId !== "string" || vId.length === 0) {
         return null;
       }
@@ -390,7 +379,6 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
     });
   }
 
-  // Validate snapshot if present
   let snapshot: InitialSyncSnapshot | null = null;
   if (p.snapshot !== null && p.snapshot !== undefined) {
     if (!p.snapshot || typeof p.snapshot !== "object") {
@@ -406,7 +394,6 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
     }
     const rawProf = snap.profile as Partial<UserProfile>;
 
-    // 2. Strict profile validation inside snapshot
     if (
       typeof rawProf.hearts !== "number" ||
       !Number.isInteger(rawProf.hearts) ||
@@ -423,16 +410,12 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
       typeof rawProf.maxStreak !== "number" ||
       !Number.isInteger(rawProf.maxStreak) ||
       rawProf.maxStreak < 0 ||
-      // lastActiveDate must be string with valid YYYY-MM-DD or null. undefined must be rejected.
       rawProf.lastActiveDate === undefined ||
       (rawProf.lastActiveDate !== null && (typeof rawProf.lastActiveDate !== "string" || !isValidStrictDate(rawProf.lastActiveDate))) ||
-      // lastHeartRefillAt must be valid ISO timestamp according to isValidISODateTime() or null. undefined must be rejected.
       rawProf.lastHeartRefillAt === undefined ||
       (rawProf.lastHeartRefillAt !== null && (typeof rawProf.lastHeartRefillAt !== "string" || !isValidISODateTime(rawProf.lastHeartRefillAt))) ||
-      // updatedAt must be valid ISO timestamp
       typeof rawProf.updatedAt !== "string" ||
       !isValidISODateTime(rawProf.updatedAt) ||
-      // dailyActivity and gameModeStats must be objects, neither null nor array
       !rawProf.dailyActivity ||
       typeof rawProf.dailyActivity !== "object" ||
       Array.isArray(rawProf.dailyActivity) ||
@@ -443,7 +426,6 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
       return null;
     }
 
-    // Validate dailyActivity entries and item.date matching key
     for (const [dateKey, val] of Object.entries(rawProf.dailyActivity)) {
       if (!isValidStrictDate(dateKey)) {
         return null;
@@ -472,7 +454,6 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
       }
     }
 
-    // Validate gameModeStats (preserving non-negative integer checks)
     const gm = rawProf.gameModeStats as Partial<GameModeStats>;
     if (
       typeof gm.order !== "number" ||
@@ -500,15 +481,12 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
       if (!vItem || typeof vItem !== "object" || Array.isArray(vItem)) return null;
       const v = vItem as Partial<Verse>;
 
-      // 3. Strict verses validation inside snapshot:
-      // - Mandatory text fields must be non-empty strings. Do not trim or transform.
       if (typeof v.id !== "string" || !v.id.trim() || v.id !== v.id.trim()) return null;
       if (typeof v.reference !== "string" || v.reference.length === 0) return null;
       if (typeof v.text !== "string" || v.text.length === 0) return null;
       if (typeof v.translation !== "string" || v.translation.length === 0) return null;
       if (typeof v.category !== "string" || v.category.length === 0) return null;
 
-      // Preserve masteryLevel, correctCount, mistakesCount checks
       if (
         typeof v.masteryLevel !== "number" ||
         !Number.isInteger(v.masteryLevel) ||
@@ -532,7 +510,6 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
         return null;
       }
 
-      // - lastPracticedAt must be valid ISO timestamp or null. undefined must be rejected.
       if (v.lastPracticedAt === undefined) {
         return null;
       }
@@ -543,7 +520,6 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
         return null;
       }
 
-      // - createdAt can be undefined (optional), but if present must be valid ISO timestamp. null must be rejected.
       if (v.createdAt === null) {
         return null;
       }
@@ -554,12 +530,10 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
         return null;
       }
 
-      // Preserve duplicate ID check
       if (snapshotVerseIds.has(v.id)) return null;
       snapshotVerseIds.add(v.id);
     }
 
-    // Verify snapshot batches match intent batches exactly and cover all verses precisely once without duplicates or unknown IDs
     if (!Array.isArray(snap.batches) || snap.batches.length !== batches.length) {
       return null;
     }
@@ -609,6 +583,66 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
     status: p.status,
     snapshot,
   };
+}
+
+/**
+ * Vytvoří a bezpečně uloží nový registrační záměr (InitialSyncIntent) pro počáteční synchronizaci.
+ * 
+ * - Generuje kryptograficky bezpečných 32 náhodných bajtů přes crypto.getRandomValues(),
+ *   převede je na 64znakový lowercase hex string.
+ * - Kontroluje existující intent pomocí loadInitialSyncIntent() - pokud již existuje, nevytváří nový a vrací null.
+ * - Ukládá pomocí saveInitialSyncIntent().
+ * - Při chybě či nedostupném crypto / storage vrací null.
+ */
+export function createInitialSyncIntent(): InitialSyncIntent | null {
+  try {
+    // 1. Zkontroluj, zda již existuje platný intent
+    const existing = loadInitialSyncIntent();
+    if (existing !== null) {
+      return null;
+    }
+
+    // 2. Vygeneruj 32 náhodných bajtů pomocí crypto.getRandomValues()
+    if (typeof crypto === "undefined" || typeof crypto.getRandomValues !== "function") {
+      return null;
+    }
+
+    const randomBytes = new Uint8Array(32);
+    crypto.getRandomValues(randomBytes);
+
+    // Převeď bajty na přesně 64 znaků lowercase hexadecimal string
+    let secret = "";
+    for (let i = 0; i < randomBytes.length; i++) {
+      const hex = randomBytes[i].toString(16).padStart(2, "0");
+      secret += hex;
+    }
+
+    if (secret.length !== 64 || !/^[0-9a-f]{64}$/.test(secret)) {
+      return null;
+    }
+
+    // 3. Vytvoř nový objekt InitialSyncIntent
+    const newIntent: InitialSyncIntent = {
+      secret,
+      userId: null,
+      createdAt: new Date().toISOString(),
+      expectedBatchCount: null,
+      batches: [],
+      status: "pending",
+      snapshot: null,
+    };
+
+    // 4. Ověř integritu před uložením a ulož pomocí saveInitialSyncIntent()
+    const saved = saveInitialSyncIntent(newIntent);
+    if (!saved) {
+      return null;
+    }
+
+    // 5. Vrať vytvořený intent při úspěchu
+    return newIntent;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -684,12 +718,10 @@ export function clearInitialSyncIntent(): void {
   try {
     const raw = localStorage.getItem(INITIAL_SYNC_STORAGE_KEY);
 
-    // Nothing to remove.
     if (raw === null) {
       return;
     }
 
-    // Never delete data that cannot be safely validated.
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -699,7 +731,6 @@ export function clearInitialSyncIntent(): void {
 
     const current = sanitizeInitialSyncIntent(parsed);
 
-    // Delete only a valid intent explicitly marked as completed.
     if (!current || current.status !== "completed") {
       return;
     }
@@ -793,7 +824,6 @@ export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): bo
 
 /**
  * Creates and saves an immutable snapshot of local data for migration.
- * Rule 5: Must not change saveInitialSyncIntent(), updateInitialSyncIntent() or createInitialSyncSnapshot().
  */
 export function createInitialSyncSnapshot(): InitialSyncSnapshot | null {
   const current = loadInitialSyncIntent();
