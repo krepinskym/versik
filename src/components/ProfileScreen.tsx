@@ -71,12 +71,38 @@ export function ProfileScreen() {
           }
         }
 
+        if (
+          !window.crypto ||
+          !window.crypto.subtle ||
+          typeof window.crypto.subtle.digest !== "function"
+        ) {
+          setErrorMessage("Kryptografické rozhraní pro bezpečné hashování není v tomto prohlížeči dostupné.");
+          setLoading(false);
+          return;
+        }
+
+        let secretHash: string;
+        try {
+          const encoder = new TextEncoder();
+          const dataBuffer = encoder.encode(intent.secret);
+          const hashBuffer = await window.crypto.subtle.digest("SHA-256", dataBuffer);
+          const hashArray = Array.from(new Uint8Array(hashBuffer));
+          secretHash = hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+        } catch (hashErr) {
+          setErrorMessage("Nepodařilo se vypočítat zabezpečený hash registračního intentu.");
+          setLoading(false);
+          return;
+        }
+
         const callbackUrl = new URL("/", window.location.origin).href;
         const { data, error } = await supabase.auth.signUp({
           email: trimmedEmail,
           password,
           options: {
             emailRedirectTo: callbackUrl,
+            data: {
+              initial_sync_intent_hash: secretHash,
+            },
           },
         });
 
