@@ -516,27 +516,47 @@ export function loadInitialSyncIntent(): InitialSyncIntent | null {
  * Rule 6: saveInitialSyncIntent() must not overwrite an existing snapshot with another snapshot or remove it.
  */
 export function saveInitialSyncIntent(intent: InitialSyncIntent): boolean {
-  const current = loadInitialSyncIntent();
-  if (current && current.snapshot !== null) {
-    if (!intent.snapshot) {
-      // Cannot remove existing snapshot
-      return false;
-    }
-    if (JSON.stringify(intent.snapshot) !== JSON.stringify(current.snapshot)) {
-      // Cannot replace existing snapshot with a different snapshot
-      return false;
-    }
-  }
-
-  const sanitized = sanitizeInitialSyncIntent(intent);
-  if (!sanitized) {
-    return false;
-  }
   try {
-    const payload = JSON.stringify(sanitized);
-    localStorage.setItem(INITIAL_SYNC_STORAGE_KEY, payload);
+    const rawStored = localStorage.getItem(INITIAL_SYNC_STORAGE_KEY);
+    const current = loadInitialSyncIntent();
+
+    // Do not overwrite an existing but invalid or corrupted record.
+    if (rawStored !== null && current === null) {
+      return false;
+    }
+
+    // This function must never create a snapshot.
+    if (current === null) {
+      if (intent.snapshot !== null && intent.snapshot !== undefined) {
+        return false;
+      }
+    } else if (current.snapshot === null) {
+      // A snapshot may only be created by createInitialSyncSnapshot().
+      if (intent.snapshot !== null && intent.snapshot !== undefined) {
+        return false;
+      }
+    } else {
+      // An existing snapshot must be preserved exactly.
+      if (
+        intent.snapshot === null ||
+        intent.snapshot === undefined ||
+        JSON.stringify(intent.snapshot) !== JSON.stringify(current.snapshot)
+      ) {
+        return false;
+      }
+    }
+
+    const sanitized = sanitizeInitialSyncIntent(intent);
+    if (!sanitized) {
+      return false;
+    }
+
+    localStorage.setItem(
+      INITIAL_SYNC_STORAGE_KEY,
+      JSON.stringify(sanitized)
+    );
     return true;
-  } catch (error) {
+  } catch {
     return false;
   }
 }
