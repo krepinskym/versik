@@ -372,14 +372,25 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
     if (!snap.profile || typeof snap.profile !== "object") {
       return null;
     }
-    // Verify profile structure strictly without fallback
     const rawProf = snap.profile as Partial<UserProfile>;
     if (
       typeof rawProf.hearts !== "number" ||
+      !Number.isInteger(rawProf.hearts) ||
+      rawProf.hearts < 0 ||
       typeof rawProf.maxHearts !== "number" ||
+      !Number.isInteger(rawProf.maxHearts) ||
+      rawProf.maxHearts < 0 ||
       typeof rawProf.xp !== "number" ||
+      !Number.isInteger(rawProf.xp) ||
+      rawProf.xp < 0 ||
       typeof rawProf.streak !== "number" ||
+      !Number.isInteger(rawProf.streak) ||
+      rawProf.streak < 0 ||
       typeof rawProf.maxStreak !== "number" ||
+      !Number.isInteger(rawProf.maxStreak) ||
+      rawProf.maxStreak < 0 ||
+      (rawProf.lastActiveDate !== null && rawProf.lastActiveDate !== undefined && (typeof rawProf.lastActiveDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(rawProf.lastActiveDate))) ||
+      (rawProf.lastHeartRefillAt !== null && rawProf.lastHeartRefillAt !== undefined && (typeof rawProf.lastHeartRefillAt !== "string" || !isValidISODateTime(rawProf.lastHeartRefillAt))) ||
       typeof rawProf.updatedAt !== "string" ||
       !isValidISODateTime(rawProf.updatedAt) ||
       !rawProf.dailyActivity ||
@@ -390,51 +401,102 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
       return null;
     }
 
-    if (!Array.isArray(snap.verses)) {
+    // Validate dailyActivity entries
+    for (const [dateKey, val] of Object.entries(rawProf.dailyActivity)) {
+      if (!val || typeof val !== "object") return null;
+      const item = val as Partial<DailyActivityItem>;
+      if (
+        typeof item.date !== "string" ||
+        item.date !== dateKey ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(item.date) ||
+        typeof item.practicesCount !== "number" ||
+        !Number.isInteger(item.practicesCount) ||
+        item.practicesCount < 0 ||
+        typeof item.correctCount !== "number" ||
+        !Number.isInteger(item.correctCount) ||
+        item.correctCount < 0 ||
+        typeof item.mistakesCount !== "number" ||
+        !Number.isInteger(item.mistakesCount) ||
+        item.mistakesCount < 0 ||
+        typeof item.xpEarned !== "number" ||
+        !Number.isInteger(item.xpEarned) ||
+        item.xpEarned < 0
+      ) {
+        return null;
+      }
+    }
+
+    // Validate gameModeStats
+    const gm = rawProf.gameModeStats as Partial<GameModeStats>;
+    if (
+      typeof gm.order !== "number" ||
+      !Number.isInteger(gm.order) ||
+      gm.order < 0 ||
+      typeof gm.blanks !== "number" ||
+      !Number.isInteger(gm.blanks) ||
+      gm.blanks < 0 ||
+      typeof gm.quiz !== "number" ||
+      !Number.isInteger(gm.quiz) ||
+      gm.quiz < 0 ||
+      typeof gm.vanishing !== "number" ||
+      !Number.isInteger(gm.vanishing) ||
+      gm.vanishing < 0
+    ) {
       return null;
     }
-    const snapVerses: Verse[] = [];
-    const intentVerseIds = new Set<string>();
-    for (const b of batches) {
-      for (const vId of b.verseIds) {
-        intentVerseIds.add(vId);
-      }
+
+    if (!Array.isArray(snap.verses)) {
+      return null;
     }
 
     const snapshotVerseIds = new Set<string>();
     for (const vItem of snap.verses) {
       if (!vItem || typeof vItem !== "object") return null;
       const v = vItem as Partial<Verse>;
-      if (typeof v.id !== "string" || !v.id.trim()) return null;
-      if (typeof v.reference !== "string" || !v.reference.trim()) return null;
-      if (typeof v.text !== "string" || !v.text.trim()) return null;
-      if (typeof v.translation !== "string" || !v.translation.trim()) return null;
-      if (typeof v.category !== "string" || !v.category.trim()) return null;
-      if (typeof v.masteryLevel !== "number" || v.masteryLevel < 1 || v.masteryLevel > 5) return null;
-      if (typeof v.correctCount !== "number" || v.correctCount < 0) return null;
-      if (typeof v.mistakesCount !== "number" || v.mistakesCount < 0) return null;
-      if (v.lastPracticedAt !== null && (typeof v.lastPracticedAt !== "string" || !isValidISODateTime(v.lastPracticedAt))) return null;
-      if (v.createdAt !== undefined && (typeof v.createdAt !== "string" || !isValidISODateTime(v.createdAt))) return null;
-
-      const cleanId = v.id.trim();
-      if (snapshotVerseIds.has(cleanId)) return null; // duplicate verse in snapshot
-      snapshotVerseIds.add(cleanId);
-
-      const cleanedVerse: Verse = {
-        id: cleanId,
-        reference: v.reference.trim(),
-        text: v.text.trim(),
-        translation: v.translation.trim(),
-        category: v.category.trim(),
-        masteryLevel: v.masteryLevel,
-        correctCount: v.correctCount,
-        mistakesCount: v.mistakesCount,
-        lastPracticedAt: v.lastPracticedAt,
-      };
-      if (v.createdAt !== undefined) {
-        cleanedVerse.createdAt = v.createdAt;
+      if (typeof v.id !== "string" || v.id === "") return null;
+      if (typeof v.reference !== "string" || v.reference === "") return null;
+      if (typeof v.text !== "string" || v.text === "") return null;
+      if (typeof v.translation !== "string" || v.translation === "") return null;
+      if (typeof v.category !== "string" || v.category === "") return null;
+      if (
+        typeof v.masteryLevel !== "number" ||
+        !Number.isInteger(v.masteryLevel) ||
+        v.masteryLevel < 1 ||
+        v.masteryLevel > 5
+      ) {
+        return null;
       }
-      snapVerses.push(cleanedVerse);
+      if (
+        typeof v.correctCount !== "number" ||
+        !Number.isInteger(v.correctCount) ||
+        v.correctCount < 0
+      ) {
+        return null;
+      }
+      if (
+        typeof v.mistakesCount !== "number" ||
+        !Number.isInteger(v.mistakesCount) ||
+        v.mistakesCount < 0
+      ) {
+        return null;
+      }
+      if (
+        v.lastPracticedAt !== null &&
+        v.lastPracticedAt !== undefined &&
+        (typeof v.lastPracticedAt !== "string" || !isValidISODateTime(v.lastPracticedAt))
+      ) {
+        return null;
+      }
+      if (
+        v.createdAt !== undefined &&
+        v.createdAt !== null &&
+        (typeof v.createdAt !== "string" || !isValidISODateTime(v.createdAt))
+      ) {
+        return null;
+      }
+
+      if (snapshotVerseIds.has(v.id)) return null; // duplicate verse in snapshot
+      snapshotVerseIds.add(v.id);
     }
 
     // Verify snapshot batches match intent batches exactly and cover all verses precisely once without duplicates or unknown IDs
@@ -460,22 +522,21 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
         const ivId = ib.verseIds[j];
         if (svId !== ivId) return null;
 
-        const cleanSvId = svId.trim();
-        if (!snapshotVerseIds.has(cleanSvId)) return null; // unknown verse id in batch
-        if (coveredVerseIds.has(cleanSvId)) return null; // duplicate coverage
-        coveredVerseIds.add(cleanSvId);
+        if (!snapshotVerseIds.has(svId)) return null; // unknown verse id in batch
+        if (coveredVerseIds.has(svId)) return null; // duplicate coverage
+        coveredVerseIds.add(svId);
       }
     }
 
     // Every verse in snapshot must be covered by batches, and every batch verse must exist in snapshot verses
-    if (coveredVerseIds.size !== snapshotVerseIds.size || snapshotVerseIds.size !== snapVerses.length) {
+    if (coveredVerseIds.size !== snapshotVerseIds.size || snapshotVerseIds.size !== snap.verses.length) {
       return null;
     }
 
     snapshot = {
-      profile: JSON.parse(JSON.stringify(snap.profile)),
-      verses: snapVerses,
-      batches: JSON.parse(JSON.stringify(batches)),
+      profile: snap.profile as UserProfile,
+      verses: snap.verses as Verse[],
+      batches: snap.batches as InitialSyncBatch[],
       preparedAt: snap.preparedAt,
     };
   }
