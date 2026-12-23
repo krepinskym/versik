@@ -216,14 +216,23 @@ export interface PersistenceSession {
   setLastConfirmedJson(json: string | null): void;
 }
 
+export interface LocalStateLoadResult {
+  state: VersikState;
+  session: PersistenceSession;
+  status: "ready" | "error";
+}
+
 /**
  * Creates a standalone persistence session instance with explicit initialization state tracking.
  * Distinguishes uninitialized state, successfully loaded JSON string, successfully loaded empty storage (null),
  * and read error (which sets state to "error" and must never be interpreted as empty storage).
  */
-export function createPersistenceSession(): PersistenceSession {
-  let sessionState: PersistenceSessionState = "uninitialized";
-  let lastConfirmedJson: string | null = null;
+export function createPersistenceSession(
+  initialBaseline: string | null = null,
+  initialState: PersistenceSessionState = "uninitialized"
+): PersistenceSession {
+  let sessionState: PersistenceSessionState = initialState;
+  let lastConfirmedJson: string | null = initialBaseline;
 
   const init = () => {
     if (sessionState !== "uninitialized") return;
@@ -255,6 +264,71 @@ export function createPersistenceSession(): PersistenceSession {
       lastConfirmedJson = json;
     },
   };
+}
+
+/**
+ * Loads both React state and persistence session with exactly one localStorage.getItem(STORAGE_KEY) read.
+ */
+export function loadLocalStateWithSession(): LocalStateLoadResult {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+
+    if (raw === null) {
+      const state: VersikState = {
+        profile: { ...DEFAULT_PROFILE },
+        verses: [...DEFAULT_VERSES],
+        version: CURRENT_VERSION,
+      };
+      const session = createPersistenceSession(null, "ready");
+      return {
+        state,
+        session,
+        status: "ready",
+      };
+    }
+
+    let parsed: any;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      const state: VersikState = {
+        profile: { ...DEFAULT_PROFILE },
+        verses: [...DEFAULT_VERSES],
+        version: CURRENT_VERSION,
+      };
+      const session = createPersistenceSession(null, "error");
+      return {
+        state,
+        session,
+        status: "error",
+      };
+    }
+
+    const state: VersikState = {
+      profile: sanitizeProfile(parsed?.profile),
+      verses: sanitizeVerses(parsed?.verses),
+      version: CURRENT_VERSION,
+    };
+
+    const session = createPersistenceSession(raw, "ready");
+    return {
+      state,
+      session,
+      status: "ready",
+    };
+  } catch {
+    const state: VersikState = {
+      profile: { ...DEFAULT_PROFILE },
+      verses: [...DEFAULT_VERSES],
+      version: CURRENT_VERSION,
+    };
+    const session = createPersistenceSession(null, "error");
+    return {
+      state,
+      session,
+      status: "error",
+    };
+  }
 }
 
 // FIFO Queue implementation for save operations
