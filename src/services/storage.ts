@@ -587,59 +587,60 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
 
 /**
  * Vytvoří a bezpečně uloží nový registrační záměr (InitialSyncIntent) pro počáteční synchronizaci.
- * 
- * - Generuje kryptograficky bezpečných 32 náhodných bajtů přes crypto.getRandomValues(),
- *   převede je na 64znakový lowercase hex string.
- * - Kontroluje existující intent pomocí loadInitialSyncIntent() - pokud již existuje, nevytváří nový a vrací null.
- * - Ukládá pomocí saveInitialSyncIntent().
- * - Při chybě či nedostupném crypto / storage vrací null.
+ * Využívá Web Locks API k ochraně proti souběžnému spuštění napříč kartami prohlížeče.
  */
-export function createInitialSyncIntent(): InitialSyncIntent | null {
+export async function createInitialSyncIntent(): Promise<InitialSyncIntent | null> {
   try {
-    // 1. Zkontroluj, zda již existuje platný intent
-    const existing = loadInitialSyncIntent();
-    if (existing !== null) {
+    if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
       return null;
     }
 
-    // 2. Vygeneruj 32 náhodných bajtů pomocí crypto.getRandomValues()
-    if (typeof crypto === "undefined" || typeof crypto.getRandomValues !== "function") {
-      return null;
-    }
+    return await navigator.locks.request("versik_initial_sync_creation", { mode: "exclusive" }, async () => {
+      // 1. Zkontroluj, zda již existuje platný intent uvnitř zámku
+      const existing = loadInitialSyncIntent();
+      if (existing !== null) {
+        return null;
+      }
 
-    const randomBytes = new Uint8Array(32);
-    crypto.getRandomValues(randomBytes);
+      // 2. Vygeneruj 32 náhodných bajtů pomocí crypto.getRandomValues()
+      if (typeof crypto === "undefined" || typeof crypto.getRandomValues !== "function") {
+        return null;
+      }
 
-    // Převeď bajty na přesně 64 znaků lowercase hexadecimal string
-    let secret = "";
-    for (let i = 0; i < randomBytes.length; i++) {
-      const hex = randomBytes[i].toString(16).padStart(2, "0");
-      secret += hex;
-    }
+      const randomBytes = new Uint8Array(32);
+      crypto.getRandomValues(randomBytes);
 
-    if (secret.length !== 64 || !/^[0-9a-f]{64}$/.test(secret)) {
-      return null;
-    }
+      // Převeď bajty na přesně 64 znaků lowercase hexadecimal string
+      let secret = "";
+      for (let i = 0; i < randomBytes.length; i++) {
+        const hex = randomBytes[i].toString(16).padStart(2, "0");
+        secret += hex;
+      }
 
-    // 3. Vytvoř nový objekt InitialSyncIntent
-    const newIntent: InitialSyncIntent = {
-      secret,
-      userId: null,
-      createdAt: new Date().toISOString(),
-      expectedBatchCount: null,
-      batches: [],
-      status: "pending",
-      snapshot: null,
-    };
+      if (secret.length !== 64 || !/^[0-9a-f]{64}$/.test(secret)) {
+        return null;
+      }
 
-    // 4. Ověř integritu před uložením a ulož pomocí saveInitialSyncIntent()
-    const saved = saveInitialSyncIntent(newIntent);
-    if (!saved) {
-      return null;
-    }
+      // 3. Vytvoř nový objekt InitialSyncIntent
+      const newIntent: InitialSyncIntent = {
+        secret,
+        userId: null,
+        createdAt: new Date().toISOString(),
+        expectedBatchCount: null,
+        batches: [],
+        status: "pending",
+        snapshot: null,
+      };
 
-    // 5. Vrať vytvořený intent při úspěchu
-    return newIntent;
+      // 4. Ověř integritu před uložením a ulož pomocí saveInitialSyncIntent()
+      const saved = saveInitialSyncIntent(newIntent);
+      if (!saved) {
+        return null;
+      }
+
+      // 5. Vrať vytvořený intent při úspěchu
+      return newIntent;
+    });
   } catch {
     return null;
   }
