@@ -63,6 +63,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [initialData] = useState(() => loadLocalStateWithSession());
   const [state, setState] = useState<VersikState>(initialData.state);
   const sessionRef = useRef<PersistenceSession>(initialData.session);
+  const initialSanitizedJsonRef = useRef<string>(JSON.stringify(initialData.state));
 
   const [isInitialized, setIsInitialized] = useState(false);
   const [syncStatus, setSyncStatus] = useState<"local" | "syncing" | "synced" | "error">(
@@ -176,6 +177,17 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
 
     const currentJson = JSON.stringify(state);
+
+    // If this is the very first check after initialization, compare against the initial sanitized snapshot
+    // to prevent unneeded first write when loadLocalStateWithSession returned sanitized state differing from raw JSON.
+    if (initialSanitizedJsonRef.current !== null) {
+      const initialSnapshot = initialSanitizedJsonRef.current;
+      initialSanitizedJsonRef.current = null; // consume once
+      if (currentJson === initialSnapshot) {
+        return;
+      }
+    }
+
     const lastConfirmed = sessionRef.current.getLastConfirmedJson();
 
     // If state hasn't changed from the last confirmed baseline, skip saving
