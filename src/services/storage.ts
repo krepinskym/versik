@@ -181,6 +181,144 @@ export function saveLocalState(state: VersikState): boolean {
   }
 }
 
+// ==========================================
+// Safe Persistence Session, OCC & FIFO Queue
+// ==========================================
+
+export type PersistenceSaveResultStatus = "success" | "conflict" | "error" | "no_web_locks";
+
+export interface PersistenceSaveResult {
+  status: PersistenceSaveResultStatus;
+}
+
+export interface PersistenceSession {
+  /**
+   * Returns the last confirmed JSON string identity held by this session.
+   */
+  getLastConfirmedJson(): string | null;
+
+  /**
+   * Updates the last confirmed JSON string identity in this session.
+   */
+  setLastConfirmedJson(json: string | null): void;
+}
+
+/**
+ * Creates a standalone persistence session instance preserving the last confirmed JSON identity.
+ * Upon initialization, loads the exact initial JSON from localStorage under versik_app_state_v1.
+ * If storage is empty, it is distinct from a read error.
+ */
+export function createPersistenceSession(): PersistenceSession {
+  let lastConfirmedJson: string | null = null;
+  let initialized = false;
+
+  const init = () => {
+    if (initialized) return;
+    initialized = true;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw !== null) {
+        lastConfirmedJson = raw;
+      } else {
+        lastConfirmedJson = null;
+      }
+    } catch {
+      lastConfirmedJson = null;
+    }
+  };
+
+  return {
+    getLastConfirmedJson() {
+      init();
+      return lastConfirmedJson;
+    },
+    setLastConfirmedJson(json: string | null) {
+      initialized = true;
+      lastConfirmedJson = json;
+    },
+  };
+}
+
+// FIFO Queue implementation for save operations
+let queueTail: Promise<any> = Promise.resolve();
+
+/**
+ * Asynchronous function to save state with Optimistic Concurrency Control (OCC),
+ * FIFO queue, and exclusive Web Lock `versik_state_write`.
+ */
+export function saveLocalStateSafe(
+  state: VersikState,
+  session: PersistenceSession
+): Promise<PersistenceSaveResult> {
+  const task = async (): Promise<PersistenceSaveResult> => {
+    // 9. Check Web Locks API availability
+    if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
+      return { status: "no_web_locks" };
+    }
+
+    let newJson: string;
+    try {
+      newJson = JSON.stringify(state);
+    } catch {
+      return { status: "error" };
+    }
+
+    try {
+      return await navigator.locks.request(
+        "versik_state_write",
+        { mode: "exclusive" },
+        async () => {
+          let currentJson: string | null = null;
+          try {
+            currentJson = localStorage.getItem(STORAGE_KEY);
+          } catch {
+            return { status: "error" };
+          }
+
+          const sessionLastJson = session.getLastConfirmedJson();
+
+          // If session has never confirmed anything yet, initialize it with current storage json
+          if (sessionLastJson === null && currentJson !== null) {
+            session.setLastConfirmedJson(currentJson);
+          }
+
+          const effectiveSessionJson = session.getLastConfirmedJson();
+
+          // 5. Compare original JSON string precisely (not timestamp)
+          // If storage currentJson differs from session's last confirmed json, it's a conflict
+          if (currentJson !== effectiveSessionJson) {
+            return { status: "conflict" };
+          }
+
+          // Save new JSON to localStorage
+          try {
+            localStorage.setItem(STORAGE_KEY, newJson);
+          } catch {
+            return { status: "error" };
+          }
+
+          // Update session identity upon success
+          session.setLastConfirmedJson(newJson);
+
+          return { status: "success" };
+        }
+      );
+    } catch {
+      return { status: "error" };
+    }
+  };
+
+  // 8. FIFO queue execution: chain tasks so previous errors do not break subsequent queue execution
+  const promise = queueTail.then(
+    () => task(),
+    () => task()
+  );
+
+  queueTail = promise.catch(() => {});
+
+  return promise;
+}
+
 /**
  * Calculate streak update based on today's date and return new streak + max streak update
  */
