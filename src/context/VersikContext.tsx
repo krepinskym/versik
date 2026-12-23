@@ -131,33 +131,10 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       if (!existingProfile) {
-        // Create profile in Supabase with default values
-        const defaultDisplayName = authUser.email ? authUser.email.split("@")[0] : "Veršík Uživatel";
-        const newDbProfile = {
-          id: authUser.id,
-          email: authUser.email,
-          display_name: defaultDisplayName,
-          hearts: state.profile.hearts,
-          max_hearts: state.profile.maxHearts,
-          xp: state.profile.xp,
-          streak: state.profile.streak,
-          max_streak: state.profile.maxStreak,
-          last_active_date: state.profile.lastActiveDate,
-          updated_at: new Date().toISOString(),
-        };
-
-        const { error: insertError } = await supabase
-          .from("profiles")
-          .insert([newDbProfile]);
-
-        if (insertError) {
-          console.error("Error creating profile in Supabase:", insertError.message);
-          setSyncStatus("error");
-        } else {
-          setSyncStatus("synced");
-        }
+        console.error("Error: Cloud profile missing for authenticated user. Automatic creation from local state is forbidden.");
+        setSyncStatus("error");
       } else {
-        // Profile exists - we can optionally sync profile stats or keep local session in sync
+        // Profile exists - sync status
         setSyncStatus("synced");
       }
     } catch (err) {
