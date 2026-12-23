@@ -1,12 +1,13 @@
-import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from "react";
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { User } from "@supabase/supabase-js";
 import { supabase, isSupabaseConfigured } from "@/integrations/supabase/client";
 import { Verse, UserProfile, VersikState, DailyActivityItem, GameModeStats } from "@/types/versik";
 import { DEFAULT_PROFILE, DEFAULT_VERSES } from "@/data/defaultVerses";
 import {
-  loadLocalState,
-  saveLocalState,
+  loadLocalStateWithSession,
+  saveLocalStateSafe,
   calculateUpdatedStreak,
+  PersistenceSession,
 } from "@/services/storage";
 
 export interface NewVerseInput {
@@ -58,13 +59,24 @@ export interface VersikContextValue {
 const VersikContext = createContext<VersikContextValue | undefined>(undefined);
 
 export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [state, setState] = useState<VersikState>(() => loadLocalState());
+  // Initialize state and session once using lazy initializer to handle StrictMode safely
+  const [initialData] = useState(() => loadLocalStateWithSession());
+  const [state, setState] = useState<VersikState>(initialData.state);
+  const sessionRef = useRef<PersistenceSession>(initialData.session);
+
   const [isInitialized, setIsInitialized] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<"local" | "syncing" | "synced" | "error">("local");
+  const [syncStatus, setSyncStatus] = useState<"local" | "syncing" | "synced" | "error">(
+    initialData.status === "error" ? "error" : "local"
+  );
   
   // Auth states
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
+
+  // Track latest save operation sequence ID to discard stale responses
+  const saveSequenceRef = useRef(0);
+  // Flag to permanently disable automatic saving if conflict or unrecoverable error occurs
+  const saveDisabledRef = useRef(initialData.status === "error");
 
   // Initialize Supabase auth session & listener
   useEffect(() => {
@@ -103,7 +115,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           await ensureAndLoadProfile(currentUser);
         } else if (event === "SIGNED_OUT") {
           // Keep local state intact as per requirement ("Odhlášení nesmí smazat lokální data.")
-          setSyncStatus("local");
+          // Preserve current syncStatus if synced/error or reset to local
         }
       }
     });
@@ -117,7 +129,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // Ensure profile exists in Supabase table "profiles" or fetch it
   async function ensureAndLoadProfile(authUser: User) {
     try {
-      setSyncStatus("syncing");
       const { data: existingProfile, error: fetchError } = await supabase
         .from("profiles")
         .select("*")
@@ -151,15 +162,47 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const signOut = async () => {
     await supabase.auth.signOut();
     setUser(null);
-    setSyncStatus("local");
   };
 
-  // Save changes to localStorage whenever state changes
+  // Safe persistence effect with OCC, FIFO queue and StrictMode safeguards
   useEffect(() => {
-    saveLocalState(state);
     if (!isInitialized) {
       setIsInitialized(true);
+      return;
     }
+
+    if (saveDisabledRef.current) {
+      return;
+    }
+
+    const currentJson = JSON.stringify(state);
+    const lastConfirmed = sessionRef.current.getLastConfirmedJson();
+
+    // If state hasn't changed from the last confirmed baseline, skip saving
+    if (currentJson === lastConfirmed) {
+      return;
+    }
+
+    const sequenceId = ++saveSequenceRef.current;
+
+    saveLocalStateSafe(state, sessionRef.current).then((result) => {
+      // Discard result if a newer save operation was initiated
+      if (sequenceId !== saveSequenceRef.current) {
+        return;
+      }
+
+      if (result.status === "success") {
+        if (syncStatus === "error") {
+          setSyncStatus("local");
+        }
+      } else if (result.status === "conflict") {
+        saveDisabledRef.current = true;
+        setSyncStatus("error");
+      } else if (result.status === "error" || result.status === "no_web_locks") {
+        saveDisabledRef.current = true;
+        setSyncStatus("error");
+      }
+    });
   }, [state, isInitialized]);
 
   // Touch streak when app loads or activity happens
