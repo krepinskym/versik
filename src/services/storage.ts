@@ -497,12 +497,12 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
 
     const snapshotVerseIds = new Set<string>();
     for (const vItem of snap.verses) {
-      if (!vItem || typeof vItem !== "object") return null;
+      if (!vItem || typeof vItem !== "object" || Array.isArray(vItem)) return null;
       const v = vItem as Partial<Verse>;
 
       // 3. Strict verses validation inside snapshot:
       // - Mandatory text fields must be non-empty strings. Do not trim or transform.
-      if (typeof v.id !== "string" || v.id.length === 0 || v.id !== v.id.trim()) return null;
+      if (typeof v.id !== "string" || !v.id.trim() || v.id !== v.id.trim()) return null;
       if (typeof v.reference !== "string" || v.reference.length === 0) return null;
       if (typeof v.text !== "string" || v.text.length === 0) return null;
       if (typeof v.translation !== "string" || v.translation.length === 0) return null;
@@ -570,7 +570,7 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
     for (let i = 0; i < snap.batches.length; i++) {
       const sb = snap.batches[i];
       const ib = batches[i];
-      if (!sb || typeof sb !== "object") return null;
+      if (!sb || typeof sb !== "object" || Array.isArray(sb)) return null;
       if (sb.batchId !== ib.batchId) return null;
       if (!Array.isArray(sb.verseIds) || sb.verseIds.length !== ib.verseIds.length) return null;
 
