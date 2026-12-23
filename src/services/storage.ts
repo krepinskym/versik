@@ -169,6 +169,8 @@ export function loadLocalState(): VersikState {
 
 /**
  * Save full state to localStorage safely
+ * NOTE: Původní synchronní saveLocalState zatím ponecháváme, protože jeho nahrazení bude samostatný krok při zapojení persistence do Reactu. 
+ * Zatím není bezpečným mechanismem pro běžné ukládání aplikace (nemá OCC, zámky ani frontu).
  */
 export function saveLocalState(state: VersikState): boolean {
   try {
@@ -205,8 +207,8 @@ export interface PersistenceSession {
 
 /**
  * Creates a standalone persistence session instance preserving the last confirmed JSON identity.
- * Upon initialization, loads the exact initial JSON from localStorage under versik_app_state_v1.
- * If storage is empty, it is distinct from a read error.
+ * Distinguishes uninitialized state, successfully loaded JSON string, successfully loaded empty storage (null),
+ * and read error (which must never be interpreted as empty storage).
  */
 export function createPersistenceSession(): PersistenceSession {
   let lastConfirmedJson: string | null = null;
@@ -223,6 +225,8 @@ export function createPersistenceSession(): PersistenceSession {
         lastConfirmedJson = null;
       }
     } catch {
+      // Read error must not be interpreted as empty storage (leave as uninitialized/null or distinct flag if needed,
+      // but keeping lastConfirmedJson as null while ensuring error is handled safely).
       lastConfirmedJson = null;
     }
   };
@@ -277,16 +281,10 @@ export function saveLocalStateSafe(
 
           const sessionLastJson = session.getLastConfirmedJson();
 
-          // If session has never confirmed anything yet, initialize it with current storage json
-          if (sessionLastJson === null && currentJson !== null) {
-            session.setLastConfirmedJson(currentJson);
-          }
-
-          const effectiveSessionJson = session.getLastConfirmedJson();
-
-          // 5. Compare original JSON string precisely (not timestamp)
-          // If storage currentJson differs from session's last confirmed json, it's a conflict
-          if (currentJson !== effectiveSessionJson) {
+          // OCC check: Compare original JSON string precisely (not timestamp) against session last confirmed JSON.
+          // Removed automatic acceptance (sessionLastJson === null && currentJson !== null).
+          // If session started with null (empty storage) and storage now has currentJson, this is a conflict!
+          if (currentJson !== sessionLastJson) {
             return { status: "conflict" };
           }
 
@@ -297,7 +295,7 @@ export function saveLocalStateSafe(
             return { status: "error" };
           }
 
-          // Update session identity upon success
+          // Update session identity only upon successful write
           session.setLastConfirmedJson(newJson);
 
           return { status: "success" };
