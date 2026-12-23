@@ -678,13 +678,35 @@ export function saveInitialSyncIntent(intent: InitialSyncIntent): boolean {
 
 /**
  * 3. clearInitialSyncIntent()
- * Removes only the separate migration intent. Must not remove main local app data.
+ * Removes only the separate migration intent if completed and valid. Must not remove main local app data.
  */
 export function clearInitialSyncIntent(): void {
   try {
+    const raw = localStorage.getItem(INITIAL_SYNC_STORAGE_KEY);
+
+    // Nothing to remove.
+    if (raw === null) {
+      return;
+    }
+
+    // Never delete data that cannot be safely validated.
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+
+    const current = sanitizeInitialSyncIntent(parsed);
+
+    // Delete only a valid intent explicitly marked as completed.
+    if (!current || current.status !== "completed") {
+      return;
+    }
+
     localStorage.removeItem(INITIAL_SYNC_STORAGE_KEY);
-  } catch (error) {
-    // Ignore error
+  } catch {
+    // Preserve migration data on any storage error.
   }
 }
 
