@@ -198,7 +198,10 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const sequenceId = ++saveSequenceRef.current;
 
     saveLocalStateSafe(state, sessionRef.current).then((result) => {
-      // Discard result if a newer save operation was initiated
+      if (result.status !== "success") {
+        saveDisabledRef.current = true;
+      }
+
       if (sequenceId !== saveSequenceRef.current) {
         return;
       }
@@ -207,11 +210,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (syncStatus === "error") {
           setSyncStatus("local");
         }
-      } else if (result.status === "conflict") {
-        saveDisabledRef.current = true;
-        setSyncStatus("error");
-      } else if (result.status === "error" || result.status === "no_web_locks") {
-        saveDisabledRef.current = true;
+      } else {
         setSyncStatus("error");
       }
     });
