@@ -167,23 +167,6 @@ export function loadLocalState(): VersikState {
   }
 }
 
-/**
- * Save full state to localStorage safely
- */
-export function loadLocalStateSafeFallbackNotice() {
-  // Documentation note: saveLocalState is synchronous and unmanaged by OCC/WebLocks.
-}
-
-export function saveLocalState(state: VersikState): boolean {
-  try {
-    const payload = JSON.stringify(state);
-    localStorage.setItem(STORAGE_KEY, payload);
-    return true;
-  } catch (error) {
-    console.error("[VersikStorage] Selhalo uložení do localStorage", error);
-    return false;
-  }
-}
 
 // ==========================================
 // Safe Persistence Session, OCC & FIFO Queue
