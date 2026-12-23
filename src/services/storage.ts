@@ -820,6 +820,10 @@ export function createInitialSyncSnapshot(): InitialSyncSnapshot | null {
     snapshot,
   };
 
+  if (!sanitizeInitialSyncIntent(updatedIntent)) {
+    return null;
+  }
+
   try {
     localStorage.setItem(INITIAL_SYNC_STORAGE_KEY, JSON.stringify(updatedIntent));
     return snapshot;
