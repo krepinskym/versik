@@ -172,6 +172,10 @@ export function loadLocalState(): VersikState {
  * NOTE: Původní synchronní saveLocalState zatím ponecháváme, protože jeho nahrazení bude samostatný krok při zapojení persistence do Reactu. 
  * Zatím není bezpečným mechanismem pro běžné ukládání aplikace (nemá OCC, zámky ani frontu).
  */
+export function loadLocalStateSafeFallbackNotice() {
+  // Documentation note: saveLocalState is synchronous and unmanaged by OCC/WebLocks.
+}
+
 export function saveLocalState(state: VersikState): boolean {
   try {
     const payload = JSON.stringify(state);
@@ -193,30 +197,36 @@ export interface PersistenceSaveResult {
   status: PersistenceSaveResultStatus;
 }
 
+export type PersistenceSessionState = "uninitialized" | "ready" | "error";
+
 export interface PersistenceSession {
   /**
-   * Returns the last confirmed JSON string identity held by this session.
+   * Returns the initialization status of this session ("uninitialized" | "ready" | "error").
+   */
+  getState(): PersistenceSessionState;
+
+  /**
+   * Returns the last confirmed JSON string identity held by this session (or null if empty storage).
    */
   getLastConfirmedJson(): string | null;
 
   /**
-   * Updates the last confirmed JSON string identity in this session.
+   * Updates the last confirmed JSON string identity in this session and sets state to "ready".
    */
   setLastConfirmedJson(json: string | null): void;
 }
 
 /**
- * Creates a standalone persistence session instance preserving the last confirmed JSON identity.
+ * Creates a standalone persistence session instance with explicit initialization state tracking.
  * Distinguishes uninitialized state, successfully loaded JSON string, successfully loaded empty storage (null),
- * and read error (which must never be interpreted as empty storage).
+ * and read error (which sets state to "error" and must never be interpreted as empty storage).
  */
 export function createPersistenceSession(): PersistenceSession {
+  let sessionState: PersistenceSessionState = "uninitialized";
   let lastConfirmedJson: string | null = null;
-  let initialized = false;
 
   const init = () => {
-    if (initialized) return;
-    initialized = true;
+    if (sessionState !== "uninitialized") return;
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw !== null) {
@@ -224,20 +234,24 @@ export function createPersistenceSession(): PersistenceSession {
       } else {
         lastConfirmedJson = null;
       }
+      sessionState = "ready";
     } catch {
-      // Read error must not be interpreted as empty storage (leave as uninitialized/null or distinct flag if needed,
-      // but keeping lastConfirmedJson as null while ensuring error is handled safely).
+      sessionState = "error";
       lastConfirmedJson = null;
     }
   };
 
   return {
+    getState() {
+      init();
+      return sessionState;
+    },
     getLastConfirmedJson() {
       init();
       return lastConfirmedJson;
     },
     setLastConfirmedJson(json: string | null) {
-      initialized = true;
+      sessionState = "ready";
       lastConfirmedJson = json;
     },
   };
@@ -258,6 +272,12 @@ export function saveLocalStateSafe(
     // 9. Check Web Locks API availability
     if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
       return { status: "no_web_locks" };
+    }
+
+    // 4. Verify session state is "ready" before OCC check
+    const currentSessionState = session.getState();
+    if (currentSessionState === "error") {
+      return { status: "error" };
     }
 
     let newJson: string;
@@ -281,9 +301,7 @@ export function saveLocalStateSafe(
 
           const sessionLastJson = session.getLastConfirmedJson();
 
-          // OCC check: Compare original JSON string precisely (not timestamp) against session last confirmed JSON.
-          // Removed automatic acceptance (sessionLastJson === null && currentJson !== null).
-          // If session started with null (empty storage) and storage now has currentJson, this is a conflict!
+          // OCC check: Compare original JSON string precisely against session last confirmed JSON.
           if (currentJson !== sessionLastJson) {
             return { status: "conflict" };
           }
