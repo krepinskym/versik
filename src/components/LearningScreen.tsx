@@ -52,7 +52,7 @@ interface QueueItem {
 }
 
 export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) => void }) {
-  const { verses, profile, recordPracticeResult, recordVanishingAssessment, refillHearts } = useVersik();
+  const { verses, profile, recordPracticeResult, recordVanishingAssessment, refillHearts, isPersistenceBlocked } = useVersik();
   
   // Lesson configuration state
   const [lessonLengthChoice, setLessonLengthChoice] = useState<5 | 10 | null>(null);

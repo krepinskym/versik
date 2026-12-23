@@ -22,6 +22,7 @@ export interface VersikContextValue {
   profile: UserProfile;
   isInitialized: boolean;
   syncStatus: "local" | "syncing" | "synced" | "error";
+  isPersistenceBlocked: boolean;
   // Auth state
   user: User | null;
   authLoading: boolean;
@@ -218,6 +219,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Touch streak when app loads or activity happens
   const touchStreak = useCallback(() => {
+    if (saveDisabledRef.current || syncStatus === "error") return;
     setState((prev) => {
       const { newStreak, newMaxStreak, todayStr } = calculateUpdatedStreak(
         prev.profile.streak,
@@ -241,7 +243,10 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   // Add a new verse
-  const addVerse = useCallback((input: NewVerseInput): Verse => {
+  const addVerse = useCallback((input: NewVerseInput): Verse | null => {
+    if (saveDisabledRef.current || syncStatus === "error") {
+      return null;
+    }
     const newVerse: Verse = {
       id: `verse-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       reference: input.reference.trim(),
@@ -265,6 +270,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Update existing verse
   const updateVerse = useCallback((id: string, updates: Partial<Verse>) => {
+    if (saveDisabledRef.current || syncStatus === "error") return;
     setState((prev) => ({
       ...prev,
       verses: prev.verses.map((v) => (v.id === id ? { ...v, ...updates } : v)),
@@ -273,6 +279,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Delete verse
   const deleteVerse = useCallback((id: string) => {
+    if (saveDisabledRef.current || syncStatus === "error") return;
     setState((prev) => ({
       ...prev,
       verses: prev.verses.filter((v) => v.id !== id),
@@ -287,6 +294,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Use 1 heart
   const useHeart = useCallback((): boolean => {
+    if (saveDisabledRef.current || syncStatus === "error") return false;
     let decreased = false;
     setState((prev) => {
       if (prev.profile.hearts <= 0) {
@@ -308,6 +316,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Refill hearts (default to full = 5)
   const refillHearts = useCallback((amount?: number) => {
+    if (saveDisabledRef.current || syncStatus === "error") return;
     setState((prev) => {
       const targetHearts = amount !== undefined 
         ? Math.min(prev.profile.maxHearts, prev.profile.hearts + amount)
@@ -327,6 +336,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Add XP points
   const addXp = useCallback((amount: number) => {
+    if (saveDisabledRef.current || syncStatus === "error") return;
     if (amount <= 0) return;
     setState((prev) => ({
       ...prev,
@@ -396,6 +406,9 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       customXp?: number,
       gameMode?: keyof GameModeStats
     ) => {
+      if (saveDisabledRef.current || syncStatus === "error") {
+        return { heartsDecreased: false, xpEarned: 0, newMasteryLevel: 1 };
+      }
       const nowIso = new Date().toISOString();
       let heartsDecreased = false;
       let calculatedXp = 0;
@@ -471,6 +484,9 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // Safe method for Vanishing text or self-assessment without hearts deduction
   const recordVanishingAssessment = useCallback(
     (verseId: string, score: number, xpEarned: number) => {
+      if (saveDisabledRef.current || syncStatus === "error") {
+        return { xpEarned: 0, newMasteryLevel: 1 };
+      }
       const nowIso = new Date().toISOString();
       const isCorrect = score > 1;
       let targetMastery = 1;
@@ -533,6 +549,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Reset to initial factory defaults
   const resetToDefaults = useCallback(() => {
+    if (saveDisabledRef.current || syncStatus === "error") return;
     const fresh: VersikState = {
       profile: { ...DEFAULT_PROFILE, updatedAt: new Date().toISOString() },
       verses: [...DEFAULT_VERSES],
@@ -560,6 +577,9 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Import from CSV
   const importFromCsv = useCallback((csvText: string): { added: number; errors: string[] } => {
+    if (saveDisabledRef.current || syncStatus === "error") {
+      return { added: 0, errors: ["Ukládání dat selhalo. Import je zablokován."] };
+    }
     const lines = csvText.split(/\r?\n/).filter((l) => l.trim().length > 0);
     if (lines.length === 0) {
       return { added: 0, errors: ["Soubor je prázdný."] };
@@ -628,12 +648,15 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return { added: newVerses.length, errors };
   }, []);
 
+  const isPersistenceBlocked = syncStatus === "error" || saveDisabledRef.current;
+
   const value = useMemo<VersikContextValue>(
     () => ({
       verses: state.verses,
       profile: state.profile,
       isInitialized,
       syncStatus,
+      isPersistenceBlocked,
       user,
       authLoading,
       isSupabaseConfigured,
@@ -658,6 +681,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       state.profile,
       isInitialized,
       syncStatus,
+      isPersistenceBlocked,
       user,
       authLoading,
       signOut,
