@@ -607,16 +607,10 @@ export function LearningScreen({
 
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
             <button
-              onClick={() => {
-                if (targetVerseId && onExitIndividual) {
-                  onExitIndividual();
-                } else {
-                  refillHearts(5);
-                }
-              }}
+              onClick={() => refillHearts(5)}
               className="w-full sm:w-auto bg-[#58CC02] hover:bg-[#46a302] text-white font-black px-8 py-3.5 rounded-2xl shadow-[0_4px_0_0_#388E3C] transform active:translate-y-1 transition text-sm flex items-center justify-center gap-2"
             >
-              <Heart className="w-4 h-4 fill-white" /> {targetVerseId ? "Zpět do knihovny" : "Doplnit srdíčka"}
+              <Heart className="w-4 h-4 fill-white" /> Doplnit srdíčka
             </button>
             <button
               onClick={() => {
