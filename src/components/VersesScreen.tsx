@@ -24,7 +24,11 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-export function VersesScreen() {
+export function VersesScreen({
+  onStartIndividualPractice
+}: {
+  onStartIndividualPractice?: (verseId: string) => void;
+}) {
   const {
     verses,
     addVerse,
@@ -594,6 +598,19 @@ const handleStopSpeech = () => {
                   </div>
 
                   <div className="flex items-center gap-2">
+                    {/* Individual practice button */}
+                    <button
+                      onClick={() => onStartIndividualPractice?.(verse.id)}
+                      disabled={isPersistenceBlocked}
+                      title="Procvičit tento verš"
+                      className={`p-2.5 rounded-xl transition flex items-center gap-1.5 font-bold text-xs bg-emerald-50 hover:bg-emerald-100 text-emerald-700 ${
+                        isPersistenceBlocked ? "opacity-50 cursor-not-allowed" : ""
+                      }`}
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>Procvičit</span>
+                    </button>
+
                     {/* TTS Play / Stop Button */}
                     <button
                       onClick={() => handleSpeakVerse(verse)}

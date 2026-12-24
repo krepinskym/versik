@@ -19,6 +19,17 @@ const queryClient = new QueryClient();
 
 function MainLayout() {
   const [activeTab, setActiveTab] = useState("domu");
+  const [practiceVerseId, setPracticeVerseId] = useState<string | null>(null);
+
+  const handleStartIndividualPractice = (verseId: string) => {
+    setPracticeVerseId(verseId);
+    setActiveTab("uceni");
+  };
+
+  const handleExitIndividual = () => {
+    setPracticeVerseId(null);
+    setActiveTab("verze");
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col md:flex-row text-slate-900 font-sans">
@@ -26,8 +37,18 @@ function MainLayout() {
       
       <main className="flex-1 p-4 sm:p-8 max-w-6xl mx-auto w-full">
         {activeTab === "domu" && <HomeScreen setActiveTab={setActiveTab} />}
-        {activeTab === "uceni" && <LearningScreen setActiveTab={setActiveTab} />}
-        {activeTab === "verze" && <VersesScreen />}
+        {activeTab === "uceni" && (
+          <LearningScreen
+            setActiveTab={setActiveTab}
+            targetVerseId={practiceVerseId}
+            onExitIndividual={handleExitIndividual}
+          />
+        )}
+        {activeTab === "verze" && (
+          <VersesScreen
+            onStartIndividualPractice={handleStartIndividualPractice}
+          />
+        )}
         {activeTab === "statistiky" && <StatsScreen />}
         {activeTab === "profil" && <ProfileScreen />}
       </main>

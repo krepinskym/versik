@@ -51,7 +51,15 @@ interface QueueItem {
   isRetry: boolean;
 }
 
-export function LearningScreen({ setActiveTab }: { setActiveTab: (tab: string) => void }) {
+export function LearningScreen({
+  setActiveTab,
+  targetVerseId,
+  onExitIndividual
+}: {
+  setActiveTab: (tab: string) => void;
+  targetVerseId?: string | null;
+  onExitIndividual?: () => void;
+}) {
   const { verses, profile, recordPracticeResult, recordVanishingAssessment, refillHearts, isPersistenceBlocked } = useVersik();
   
   // Lesson configuration state
