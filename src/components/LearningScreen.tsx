@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useVersik } from "@/context/VersikContext";
 import { Verse } from "@/types/versik";
+import { DEFAULT_VERSES } from "@/data/defaultVerses";
 import { selectIntelligentVerses } from "@/services/intelligentSelection";
 import { 
   BookOpen, 
@@ -241,12 +242,26 @@ export function LearningScreen({
         if (ov.reference !== correctRef && !uniqueOtherRefs.includes(ov.reference)) {
           uniqueOtherRefs.push(ov.reference);
         }
-        if (uniqueOtherRefs.length >= 3) break;
       }
+
+      if (uniqueOtherRefs.length < 3) {
+        const fallbackRefs = DEFAULT_VERSES
+          .map(v => v.reference)
+          .filter(ref => ref !== correctRef && !uniqueOtherRefs.includes(ref));
+        const shuffledFallback = [...fallbackRefs].sort(() => Math.random() - 0.5);
+        for (const ref of shuffledFallback) {
+          if (!uniqueOtherRefs.includes(ref)) {
+            uniqueOtherRefs.push(ref);
+          }
+          if (uniqueOtherRefs.length >= 3) break;
+        }
+      }
+
+      const selectedDistractors = uniqueOtherRefs.slice(0, 3);
 
       const optionsArray: QuizOption[] = [
         { id: `opt-correct-${Math.random()}`, reference: correctRef, isCorrect: true },
-        ...uniqueOtherRefs.map((ref, i) => ({
+        ...selectedDistractors.map((ref, i) => ({
           id: `opt-other-${i}-${Math.random()}`,
           reference: ref,
           isCorrect: false
