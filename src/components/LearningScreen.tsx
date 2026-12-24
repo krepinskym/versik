@@ -607,13 +607,26 @@ export function LearningScreen({
 
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
             <button
-              onClick={() => refillHearts(5)}
+              onClick={() => {
+                if (targetVerseId && onExitIndividual) {
+                  onExitIndividual();
+                } else {
+                  refillHearts(5);
+                }
+              }}
               className="w-full sm:w-auto bg-[#58CC02] hover:bg-[#46a302] text-white font-black px-8 py-3.5 rounded-2xl shadow-[0_4px_0_0_#388E3C] transform active:translate-y-1 transition text-sm flex items-center justify-center gap-2"
             >
-              <Heart className="w-4 h-4 fill-white" /> Doplnit srdíčka
+              <Heart className="w-4 h-4 fill-white" /> {targetVerseId ? "Zpět do knihovny" : "Doplnit srdíčka"}
             </button>
             <button
-              onClick={() => { setSessionStarted(false); setLessonLengthChoice(null); }}
+              onClick={() => {
+                if (targetVerseId && onExitIndividual) {
+                  onExitIndividual();
+                } else {
+                  setSessionStarted(false);
+                  setLessonLengthChoice(null);
+                }
+              }}
               className="w-full sm:w-auto bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-6 py-3.5 rounded-2xl text-sm transition"
             >
               Ukončit lekci
@@ -781,17 +794,25 @@ export function LearningScreen({
           )}
 
           <div className="flex flex-wrap items-center justify-center gap-4 pt-2">
+            {!targetVerseId && (
+              <button
+                onClick={() => { setSessionStarted(false); setLessonLengthChoice(null); }}
+                className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-6 py-3.5 rounded-2xl text-sm transition flex items-center gap-2"
+              >
+                <RotateCcw className="w-4 h-4" /> Další lekce
+              </button>
+            )}
             <button
-              onClick={() => { setSessionStarted(false); setLessonLengthChoice(null); }}
-              className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-6 py-3.5 rounded-2xl text-sm transition flex items-center gap-2"
-            >
-              <RotateCcw className="w-4 h-4" /> Další lekce
-            </button>
-            <button
-              onClick={() => setActiveTab("domu")}
+              onClick={() => {
+                if (targetVerseId && onExitIndividual) {
+                  onExitIndividual();
+                } else {
+                  setActiveTab("domu");
+                }
+              }}
               className="bg-[#58CC02] hover:bg-[#46a302] text-white font-black px-8 py-3.5 rounded-2xl shadow-[0_4px_0_0_#388E3C] transform active:translate-y-1 transition text-sm flex items-center gap-2"
             >
-              Zpět domů <ArrowRight className="w-4 h-4" />
+              {targetVerseId ? "Zpět do knihovny" : "Zpět domů"} <ArrowRight className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -814,7 +835,14 @@ export function LearningScreen({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <button
-              onClick={() => { setSessionStarted(false); setLessonLengthChoice(null); }}
+              onClick={() => {
+                if (targetVerseId && onExitIndividual) {
+                  onExitIndividual();
+                } else {
+                  setSessionStarted(false);
+                  setLessonLengthChoice(null);
+                }
+              }}
               className="text-slate-400 hover:text-slate-700 font-bold text-sm px-3 py-1.5 rounded-xl bg-slate-50"
             >
               Ukončit
@@ -1263,7 +1291,14 @@ export function LearningScreen({
               {vanishingPhase < 4 && (
                 <div className="flex justify-between items-center pt-2">
                   <button
-                    onClick={() => { setSessionStarted(false); setLessonLengthChoice(null); }}
+                    onClick={() => {
+                      if (targetVerseId && onExitIndividual) {
+                        onExitIndividual();
+                      } else {
+                        setSessionStarted(false);
+                        setLessonLengthChoice(null);
+                      }
+                    }}
                     className="text-sm font-bold text-slate-500 hover:text-slate-800"
                   >
                     Ukončit režim
