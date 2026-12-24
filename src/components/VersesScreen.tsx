@@ -239,6 +239,7 @@ const handleStopSpeech = () => {
 
   // Handle opening Add Modal
   const handleOpenAdd = () => {
+    if (isPersistenceBlocked) return;
     setFormData({ reference: "", text: "", translation: "ČEP", category: "Obecné" });
     setFormError("");
     setEditingVerse(null);
@@ -247,6 +248,7 @@ const handleStopSpeech = () => {
 
   // Handle opening Edit Modal
   const handleOpenEdit = (verse: Verse) => {
+    if (isPersistenceBlocked) return;
     setEditingVerse(verse);
     setFormData({
       reference: verse.reference,
@@ -261,6 +263,7 @@ const handleStopSpeech = () => {
   // Save Verse (Add or Edit)
   const handleSaveVerse = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isPersistenceBlocked) return;
     if (!formData.reference.trim() || !formData.text.trim()) {
       setFormError("Biblický odkaz i text verše jsou povinné.");
       return;
@@ -273,17 +276,22 @@ const handleStopSpeech = () => {
         translation: formData.translation.trim(),
         category: formData.category.trim(),
       });
+      setIsAddModalOpen(false);
+      setEditingVerse(null);
     } else {
-      addVerse({
+      const newVerse = addVerse({
         reference: formData.reference.trim(),
         text: formData.text.trim(),
         translation: formData.translation.trim(),
         category: formData.category.trim(),
       });
+      if (newVerse) {
+        setIsAddModalOpen(false);
+        setEditingVerse(null);
+      } else {
+        setFormError("Ukládání verše selhalo kvůli problému s persistencí.");
+      }
     }
-
-    setIsAddModalOpen(false);
-    setEditingVerse(null);
   };
 
   // Export CSV download
