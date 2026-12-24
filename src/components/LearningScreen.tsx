@@ -74,6 +74,7 @@ export function LearningScreen({
 
   // Individual initialization ref
   const initializedIndividualRef = React.useRef<string | null>(null);
+  const individualHasErrorRef = React.useRef<boolean>(false);
 
   React.useEffect(() => {
     if (targetVerseId) {
@@ -81,6 +82,7 @@ export function LearningScreen({
         const targetVerse = verses.find(v => v.id === targetVerseId);
         if (targetVerse) {
           initializedIndividualRef.current = targetVerseId;
+          individualHasErrorRef.current = false;
           const queue: QueueItem[] = [
             { id: `ind-order-${targetVerse.id}`, verse: targetVerse, attemptsCount: 0, currentMode: "order", isRetry: false },
             { id: `ind-blanks-${targetVerse.id}`, verse: targetVerse, attemptsCount: 0, currentMode: "blanks", isRetry: false },
@@ -100,6 +102,7 @@ export function LearningScreen({
       }
     } else {
       initializedIndividualRef.current = null;
+      individualHasErrorRef.current = false;
     }
   }, [targetVerseId, verses]);
   
@@ -415,10 +418,14 @@ export function LearningScreen({
     const result = recordVanishingAssessment(currentVerse.id, ratingScore, xpValue);
     if (isSuccess) {
       setSessionXpEarned(prev => prev + result.xpEarned);
-      setSolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
-    } else {
-      setUnsolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
       if (!targetVerseId) {
+        setSolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
+      }
+    } else {
+      if (targetVerseId) {
+        individualHasErrorRef.current = true;
+      } else {
+        setUnsolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
         const nextAttemptsCount = currentQueueItem.attemptsCount + 1;
         if (nextAttemptsCount <= 2) {
           const retryModes: GameModeType[] = ["blanks", "vanishing"];
@@ -448,6 +455,23 @@ export function LearningScreen({
       setCurrentQueueItem(remaining[0]);
       preparePuzzleForQueueItem(remaining[0]);
     } else {
+      if (targetVerseId && currentVerse) {
+        if (individualHasErrorRef.current) {
+          setUnsolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
+          setSolvedVerseIds(prev => {
+            const copy = new Set(prev);
+            copy.delete(currentVerse.id);
+            return copy;
+          });
+        } else {
+          setSolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
+          setUnsolvedVerseIds(prev => {
+            const copy = new Set(prev);
+            copy.delete(currentVerse.id);
+            return copy;
+          });
+        }
+      }
       setSessionFinished(true);
     }
   };
@@ -502,10 +526,14 @@ export function LearningScreen({
     const result = recordPracticeResult(currentVerse.id, correct, undefined, gameMode);
     if (correct) {
       setSessionXpEarned(prev => prev + result.xpEarned);
-      setSolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
-    } else {
-      setUnsolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
       if (!targetVerseId) {
+        setSolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
+      }
+    } else {
+      if (targetVerseId) {
+        individualHasErrorRef.current = true;
+      } else {
+        setUnsolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
         const nextAttemptsCount = currentQueueItem.attemptsCount + 1;
         if (nextAttemptsCount <= 2) {
           const retryModes: GameModeType[] = ["blanks", "vanishing"];
@@ -537,6 +565,23 @@ export function LearningScreen({
       setCurrentQueueItem(remaining[0]);
       preparePuzzleForQueueItem(remaining[0]);
     } else {
+      if (targetVerseId && currentVerse) {
+        if (individualHasErrorRef.current) {
+          setUnsolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
+          setSolvedVerseIds(prev => {
+            const copy = new Set(prev);
+            copy.delete(currentVerse.id);
+            return copy;
+          });
+        } else {
+          setSolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
+          setUnsolvedVerseIds(prev => {
+            const copy = new Set(prev);
+            copy.delete(currentVerse.id);
+            return copy;
+          });
+        }
+      }
       setSessionFinished(true);
     }
   };
