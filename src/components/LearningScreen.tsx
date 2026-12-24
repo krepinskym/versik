@@ -70,6 +70,37 @@ export function LearningScreen({
   // Queue state for adaptive learning
   const [verseQueue, setVerseQueue] = useState<QueueItem[]>([]);
   const [currentQueueItem, setCurrentQueueItem] = useState<QueueItem | null>(null);
+
+  // Individual initialization ref
+  const initializedIndividualRef = React.useRef<string | null>(null);
+
+  React.useEffect(() => {
+    if (targetVerseId) {
+      if (initializedIndividualRef.current !== targetVerseId) {
+        initializedIndividualRef.current = targetVerseId;
+        const targetVerse = verses.find(v => v.id === targetVerseId);
+        if (targetVerse) {
+          const queue: QueueItem[] = [
+            { id: `ind-order-${targetVerse.id}`, verse: targetVerse, attemptsCount: 0, currentMode: "order", isRetry: false },
+            { id: `ind-blanks-${targetVerse.id}`, verse: targetVerse, attemptsCount: 0, currentMode: "blanks", isRetry: false },
+            { id: `ind-quiz-${targetVerse.id}`, verse: targetVerse, attemptsCount: 0, currentMode: "quiz", isRetry: false },
+            { id: `ind-vanishing-${targetVerse.id}`, verse: targetVerse, attemptsCount: 0, currentMode: "vanishing", isRetry: false }
+          ];
+          setVerseQueue(queue);
+          setCurrentQueueItem(queue[0]);
+          setInitialVersesCount(1);
+          setSolvedVerseIds(new Set());
+          setUnsolvedVerseIds(new Set());
+          setTotalAttemptsCompleted(0);
+          setSessionXpEarned(0);
+          setSessionStarted(true);
+          setSessionFinished(false);
+        }
+      }
+    } else {
+      initializedIndividualRef.current = null;
+    }
+  }, [targetVerseId, verses]);
   
   // Statistics tracking for summary
   const [initialVersesCount, setInitialVersesCount] = useState(0);
