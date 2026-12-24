@@ -98,6 +98,8 @@ export function LearningScreen({
           setSessionXpEarned(0);
           setSessionStarted(true);
           setSessionFinished(false);
+
+          preparePuzzleForQueueItem(queue[0]);
         }
       }
     } else {
