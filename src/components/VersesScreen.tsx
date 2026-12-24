@@ -391,12 +391,23 @@ const handleStopSpeech = () => {
 
           <button
             onClick={handleOpenAdd}
-            className="flex items-center gap-2 bg-[#58CC02] hover:bg-[#46a302] text-white font-black px-6 py-3 rounded-2xl shadow-[0_4px_0_0_#388E3C] transform active:translate-y-1 transition text-sm"
+            disabled={isPersistenceBlocked}
+            className={`flex items-center gap-2 bg-[#58CC02] hover:bg-[#46a302] text-white font-black px-6 py-3 rounded-2xl shadow-[0_4px_0_0_#388E3C] transform active:translate-y-1 transition text-sm ${isPersistenceBlocked ? "opacity-50 cursor-not-allowed shadow-none" : ""}`}
           >
             <Plus className="w-5 h-5 stroke-[3]" /> Přidat verš
           </button>
         </div>
       </div>
+
+      {/* Persistence Blocked Warning Banner */}
+      {isPersistenceBlocked && (
+        <div className="p-4 rounded-2xl flex items-center justify-between border bg-rose-50 border-rose-200 text-rose-800">
+          <div className="flex items-center gap-3 font-medium text-sm">
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
+            <span>Ukládání dat selhalo. Změny knihovny veršů jsou dočasně zablokovány, aby nedošlo ke ztrátě dat.</span>
+          </div>
+        </div>
+      )}
 
       {/* Import Notification Banner */}
       {importMessage && (
@@ -737,7 +748,8 @@ const handleStopSpeech = () => {
                 </button>
                 <button
                   type="submit"
-                  className="bg-[#58CC02] hover:bg-[#46a302] text-white font-black px-6 py-3 rounded-2xl shadow-[0_4px_0_0_#388E3C] transform active:translate-y-1 transition text-sm"
+                  disabled={isPersistenceBlocked}
+                  className={`bg-[#58CC02] hover:bg-[#46a302] text-white font-black px-6 py-3 rounded-2xl shadow-[0_4px_0_0_#388E3C] transform active:translate-y-1 transition text-sm ${isPersistenceBlocked ? "opacity-50 cursor-not-allowed shadow-none" : ""}`}
                 >
                   {editingVerse ? "Uložit změny" : "Přidat verš"}
                 </button>
