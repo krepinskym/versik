@@ -309,6 +309,7 @@ const handleStopSpeech = () => {
 
   // Trigger file input for CSV import
   const handleFileTrigger = () => {
+    if (isPersistenceBlocked) return;
     if (fileInputRef.current) {
       fileInputRef.current.click();
     }
@@ -316,11 +317,13 @@ const handleStopSpeech = () => {
 
   // Handle CSV file upload
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isPersistenceBlocked) return;
     const file = e.target.files?.[0];
     if (!file) return;
 
     const reader = new FileReader();
     reader.onload = (event) => {
+      if (isPersistenceBlocked) return;
       const content = event.target?.result as string;
       if (content) {
         const result = importFromCsv(content);
@@ -383,8 +386,9 @@ const handleStopSpeech = () => {
 
           <button
             onClick={handleFileTrigger}
+            disabled={isPersistenceBlocked}
             title="Importovat z CSV"
-            className="flex items-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-2xl text-sm transition"
+            className={`flex items-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-2xl text-sm transition ${isPersistenceBlocked ? "opacity-50 cursor-not-allowed" : ""}`}
           >
             <Upload className="w-4 h-4 text-slate-600" /> Import CSV
           </button>
@@ -623,9 +627,13 @@ const handleStopSpeech = () => {
                       <Edit3 className="w-4 h-4" />
                     </button>
                     <button
-                      onClick={() => setDeletingId(verse.id)}
+                      onClick={() => {
+                        if (isPersistenceBlocked) return;
+                        setDeletingId(verse.id);
+                      }}
+                      disabled={isPersistenceBlocked}
                       title="Smazat verš"
-                      className="p-2 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-xl transition"
+                      className={`p-2 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-xl transition ${isPersistenceBlocked ? "opacity-55 cursor-not-allowed" : ""}`}
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -783,10 +791,14 @@ const handleStopSpeech = () => {
               </button>
               <button
                 onClick={() => {
-                  deleteVerse(deletingId);
-                  setDeletingId(null);
+                  if (isPersistenceBlocked) return;
+                  if (deletingId) {
+                    deleteVerse(deletingId);
+                    setDeletingId(null);
+                  }
                 }}
-                className="bg-[#FF4B4B] hover:bg-[#e03e3e] text-white font-black px-6 py-3 rounded-2xl shadow-[0_4px_0_0_#c72c2c] transform active:translate-y-1 transition text-sm"
+                disabled={isPersistenceBlocked}
+                className={`bg-[#FF4B4B] hover:bg-[#e03e3e] text-white font-black px-6 py-3 rounded-2xl shadow-[0_4px_0_0_#c72c2c] transform active:translate-y-1 transition text-sm ${isPersistenceBlocked ? "opacity-50 cursor-not-allowed shadow-none" : ""}`}
               >
                 Smazat verš
               </button>
