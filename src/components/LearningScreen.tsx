@@ -77,9 +77,9 @@ export function LearningScreen({
   React.useEffect(() => {
     if (targetVerseId) {
       if (initializedIndividualRef.current !== targetVerseId) {
-        initializedIndividualRef.current = targetVerseId;
         const targetVerse = verses.find(v => v.id === targetVerseId);
         if (targetVerse) {
+          initializedIndividualRef.current = targetVerseId;
           const queue: QueueItem[] = [
             { id: `ind-order-${targetVerse.id}`, verse: targetVerse, attemptsCount: 0, currentMode: "order", isRetry: false },
             { id: `ind-blanks-${targetVerse.id}`, verse: targetVerse, attemptsCount: 0, currentMode: "blanks", isRetry: false },
