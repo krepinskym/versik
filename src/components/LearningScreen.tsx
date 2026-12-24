@@ -402,23 +402,24 @@ export function LearningScreen({
       setSessionXpEarned(prev => prev + result.xpEarned);
       setSolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
     } else {
-      const nextAttemptsCount = currentQueueItem.attemptsCount + 1;
-      if (nextAttemptsCount <= 2) {
-        const retryModes: GameModeType[] = ["blanks", "vanishing"];
-        const nextMode = retryModes[Math.floor(Math.random() * retryModes.length)];
+      setUnsolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
+      if (!targetVerseId) {
+        const nextAttemptsCount = currentQueueItem.attemptsCount + 1;
+        if (nextAttemptsCount <= 2) {
+          const retryModes: GameModeType[] = ["blanks", "vanishing"];
+          const nextMode = retryModes[Math.floor(Math.random() * retryModes.length)];
 
-        const retryItem: QueueItem = {
-          id: `retry-${currentVerse.id}-${Date.now()}`,
-          verse: currentVerse,
-          attemptsCount: nextAttemptsCount,
-          currentMode: nextMode,
-          isRetry: true
-        };
+          const retryItem: QueueItem = {
+            id: `retry-${currentVerse.id}-${Date.now()}`,
+            verse: currentVerse,
+            attemptsCount: nextAttemptsCount,
+            currentMode: nextMode,
+            isRetry: true
+          };
 
-        // Add retry to the end of queue without premature removal of current item
-        setVerseQueue(prev => [...prev, retryItem]);
-      } else {
-        setUnsolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
+          // Add retry to the end of queue without premature removal of current item
+          setVerseQueue(prev => [...prev, retryItem]);
+        }
       }
     }
   };
@@ -488,23 +489,24 @@ export function LearningScreen({
       setSessionXpEarned(prev => prev + result.xpEarned);
       setSolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
     } else {
-      const nextAttemptsCount = currentQueueItem.attemptsCount + 1;
-      if (nextAttemptsCount <= 2) {
-        const retryModes: GameModeType[] = ["blanks", "vanishing"];
-        const nextMode = retryModes[Math.floor(Math.random() * retryModes.length)];
+      setUnsolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
+      if (!targetVerseId) {
+        const nextAttemptsCount = currentQueueItem.attemptsCount + 1;
+        if (nextAttemptsCount <= 2) {
+          const retryModes: GameModeType[] = ["blanks", "vanishing"];
+          const nextMode = retryModes[Math.floor(Math.random() * retryModes.length)];
 
-        const retryItem: QueueItem = {
-          id: `retry-${currentVerse.id}-${Date.now()}`,
-          verse: currentVerse,
-          attemptsCount: nextAttemptsCount,
-          currentMode: nextMode,
-          isRetry: true
-        };
+          const retryItem: QueueItem = {
+            id: `retry-${currentVerse.id}-${Date.now()}`,
+            verse: currentVerse,
+            attemptsCount: nextAttemptsCount,
+            currentMode: nextMode,
+            isRetry: true
+          };
 
-        // Add retry to the end of queue without premature removal of current item
-        setVerseQueue(prev => [...prev, retryItem]);
-      } else {
-        setUnsolvedVerseIds(prev => new Set(prev).add(currentVerse.id));
+          // Add retry to the end of queue without premature removal of current item
+          setVerseQueue(prev => [...prev, retryItem]);
+        }
       }
     }
   };
