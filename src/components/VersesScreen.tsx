@@ -25,14 +25,15 @@ import {
 import { Button } from "@/components/ui/button";
 
 export function VersesScreen() {
-  const { 
-    verses, 
-    addVerse, 
-    updateVerse, 
-    deleteVerse, 
-    exportToCsv, 
+  const {
+    verses,
+    addVerse,
+    updateVerse,
+    deleteVerse,
+    exportToCsv,
     importFromCsv,
-    resetToDefaults
+    resetToDefaults,
+    isPersistenceBlocked
   } = useVersik();
 
   // Search & Filters state
