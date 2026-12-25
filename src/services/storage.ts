@@ -2,8 +2,8 @@ import { Verse, UserProfile, VersikState, OutboxEvent, OutboxEventType } from "@
 import { DEFAULT_PROFILE, DEFAULT_VERSES } from "@/data/defaultVerses";
 
 const STORAGE_KEY = "versik_app_state_v1";
-const INTENT_STORAGE_KEY = "versik_initial_sync_intent_v1";
-const CURRENT_VERSION = 3;
+const INTENT_STORAGE_KEY = "versik_initial_sync_v1";
+export const CURRENT_VERSION = 3;
 
 export type PersistenceSaveResultStatus = "success" | "conflict" | "error" | "no_web_locks";
 
@@ -51,6 +51,24 @@ export interface InitialSyncIntent {
   snapshot: InitialSyncSnapshot | null;
 }
 
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidDateStr(val: unknown): boolean {
+  if (typeof val !== "string" || !DATE_REGEX.test(val)) return false;
+  const parts = val.split("-");
+  const year = parseInt(parts[0], 10);
+  const month = parseInt(parts[1], 10);
+  const day = parseInt(parts[2], 10);
+  const d = new Date(year, month - 1, day);
+  return d.getFullYear() === year && d.getMonth() === month - 1 && d.getDate() === day;
+}
+
+function isValidIsoDateStr(val: unknown): boolean {
+  if (typeof val !== "string") return false;
+  const d = new Date(val);
+  return !isNaN(d.getTime());
+}
+
 /**
  * Validates and repairs user profile data from raw storage
  */
@@ -69,18 +87,19 @@ export function sanitizeProfile(raw: unknown): UserProfile {
   const maxStreakRaw = typeof p.maxStreak === "number" && !isNaN(p.maxStreak) ? Math.max(0, Math.floor(p.maxStreak)) : streak;
   const maxStreak = Math.max(streak, maxStreakRaw);
 
-  const lastActiveDate = typeof p.lastActiveDate === "string" ? p.lastActiveDate : null;
-  const lastHeartRefillAt = typeof p.lastHeartRefillAt === "string" ? p.lastHeartRefillAt : null;
-  const updatedAt = typeof p.updatedAt === "string" ? p.updatedAt : new Date().toISOString();
+  const lastActiveDate = isValidDateStr(p.lastActiveDate) ? (p.lastActiveDate as string) : null;
+  const lastHeartRefillAt = isValidIsoDateStr(p.lastHeartRefillAt) ? (p.lastHeartRefillAt as string) : null;
+  const updatedAt = isValidIsoDateStr(p.updatedAt) ? (p.updatedAt as string) : new Date().toISOString();
 
   // Sanitize dailyActivity
   const dailyActivity: Record<string, any> = {};
   if (p.dailyActivity && typeof p.dailyActivity === "object" && !Array.isArray(p.dailyActivity)) {
     for (const [dateKey, val] of Object.entries(p.dailyActivity)) {
+      if (!isValidDateStr(dateKey)) continue;
       if (val && typeof val === "object" && !Array.isArray(val)) {
         const item = val as any;
         dailyActivity[dateKey] = {
-          date: typeof item.date === "string" ? item.date : dateKey,
+          date: isValidDateStr(item.date) ? item.date : dateKey,
           practicesCount: typeof item.practicesCount === "number" && !isNaN(item.practicesCount) ? Math.max(0, Math.floor(item.practicesCount)) : 0,
           correctCount: typeof item.correctCount === "number" && !isNaN(item.correctCount) ? Math.max(0, Math.floor(item.correctCount)) : 0,
           mistakesCount: typeof item.mistakesCount === "number" && !isNaN(item.mistakesCount) ? Math.max(0, Math.floor(item.mistakesCount)) : 0,
@@ -114,26 +133,34 @@ export function sanitizeProfile(raw: unknown): UserProfile {
 }
 
 /**
- * Validates and repairs verses list from raw storage, rejecting duplicate IDs.
+ * Validates and repairs verses list from raw storage.
+ * If any item is invalid or duplicate IDs exist, we fail sanitization by throwing or returning null/empty triggering error block.
  */
 export function sanitizeVerses(raw: unknown): Verse[] {
   if (!Array.isArray(raw)) {
-    return [...DEFAULT_VERSES];
+    throw new Error("Invalid verses format: expected array");
   }
 
   const sanitized: Verse[] = [];
   const seenIds = new Set<string>();
 
   for (const item of raw) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error("Invalid verse item format");
+    }
     const v = item as any;
 
-    if (!v.reference || !v.text || typeof v.reference !== "string" || typeof v.text !== "string") continue;
-    const id = typeof v.id === "string" && v.id.trim() ? v.id.trim() : `verse-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    
+    if (!v.reference || !v.text || typeof v.reference !== "string" || typeof v.text !== "string") {
+      throw new Error("Verse missing reference or text");
+    }
+
+    if (typeof v.id !== "string" || !v.id.trim()) {
+      throw new Error("Verse missing ID");
+    }
+
+    const id = v.id.trim();
     if (seenIds.has(id)) {
-      // Duplicate ID found; skip to preserve integrity
-      continue;
+      throw new Error(`Duplicate verse ID found: ${id}`);
     }
     seenIds.add(id);
 
@@ -143,8 +170,8 @@ export function sanitizeVerses(raw: unknown): Verse[] {
 
     const correctCount = typeof v.correctCount === "number" && !isNaN(v.correctCount) ? Math.max(0, Math.floor(v.correctCount)) : 0;
     const mistakesCount = typeof v.mistakesCount === "number" && !isNaN(v.mistakesCount) ? Math.max(0, Math.floor(v.mistakesCount)) : 0;
-    const lastPracticedAt = typeof v.lastPracticedAt === "string" ? v.lastPracticedAt : null;
-    const createdAt = typeof v.createdAt === "string" ? v.createdAt : undefined;
+    const lastPracticedAt = isValidIsoDateStr(v.lastPracticedAt) ? (v.lastPracticedAt as string) : null;
+    const createdAt = isValidIsoDateStr(v.createdAt) ? (v.createdAt as string) : undefined;
 
     sanitized.push({
       id,
@@ -165,10 +192,11 @@ export function sanitizeVerses(raw: unknown): Verse[] {
 
 /**
  * Validates and repairs outbox events from raw storage.
+ * Throws on unknown event type or invalid structure so loadLocalStateWithSession safely catches it as error.
  */
 export function sanitizeOutbox(raw: unknown): OutboxEvent[] {
   if (!Array.isArray(raw)) {
-    return [];
+    throw new Error("Invalid outbox format: expected array");
   }
 
   const validTypes: OutboxEventType[] = [
@@ -188,23 +216,39 @@ export function sanitizeOutbox(raw: unknown): OutboxEvent[] {
   const sanitized: OutboxEvent[] = [];
 
   for (const item of raw) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error("Invalid outbox item format");
+    }
     const e = item as any;
 
-    if (typeof e.event_id !== "string" || !e.event_id.trim()) continue;
-    if (typeof e.event_type !== "string" || !validTypes.includes(e.event_type as OutboxEventType)) continue;
-    if (typeof e.created_at !== "string") continue;
+    if (typeof e.event_id !== "string" || !e.event_id.trim()) {
+      throw new Error("Outbox event missing event_id");
+    }
+    if (typeof e.event_type !== "string" || !validTypes.includes(e.event_type as OutboxEventType)) {
+      throw new Error(`Unknown or invalid event_type: ${e.event_type}`);
+    }
+    if (!isValidIsoDateStr(e.created_at)) {
+      throw new Error("Outbox event has invalid created_at");
+    }
+    if (!validStatuses.includes(e.status)) {
+      throw new Error(`Unknown outbox status: ${e.status}`);
+    }
 
-    let status = validStatuses.includes(e.status) ? e.status : "pending";
+    let status = e.status;
     if (status === "processing") {
       status = "pending";
+    }
+
+    const payload = e.payload && typeof e.payload === "object" && !Array.isArray(e.payload) ? e.payload : null;
+    if (!payload) {
+      throw new Error("Outbox event payload is invalid or missing object");
     }
 
     sanitized.push({
       event_id: e.event_id.trim(),
       event_type: e.event_type as OutboxEventType,
       created_at: e.created_at,
-      payload: e.payload && typeof e.payload === "object" && !Array.isArray(e.payload) ? e.payload : {},
+      payload,
       status,
     });
   }
@@ -264,10 +308,12 @@ export function createPersistenceSession(
 
 /**
  * Loads local state and session with strict version 3 and corruption safeguards.
+ * If sanitization fails, preserves raw content and returns error status with blocked session.
  */
 export function loadLocalStateWithSession(): LocalStateLoadResult {
+  let raw: string | null = null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    raw = localStorage.getItem(STORAGE_KEY);
     if (raw === null) {
       const state: VersikState = {
         profile: { ...DEFAULT_PROFILE },
@@ -283,46 +329,53 @@ export function loadLocalStateWithSession(): LocalStateLoadResult {
     try {
       parsed = JSON.parse(raw);
     } catch {
-      const state: VersikState = {
-        profile: { ...DEFAULT_PROFILE },
-        verses: [...DEFAULT_VERSES],
-        outbox: [],
-        version: CURRENT_VERSION,
-      };
-      const session = createPersistenceSession(null, "error");
-      return { state, session, status: "error" };
-    }
-
-    if (!parsed || typeof parsed !== "object" || parsed.version !== CURRENT_VERSION) {
-      // Incompatible version or corrupted format
-      const state: VersikState = {
+      const fallbackState: VersikState = {
         profile: { ...DEFAULT_PROFILE },
         verses: [...DEFAULT_VERSES],
         outbox: [],
         version: CURRENT_VERSION,
       };
       const session = createPersistenceSession(raw, "error");
-      return { state, session, status: "error" };
+      session.block();
+      return { state: fallbackState, session, status: "error" };
     }
 
+    if (!parsed || typeof parsed !== "object" || parsed.version !== CURRENT_VERSION) {
+      const fallbackState: VersikState = {
+        profile: { ...DEFAULT_PROFILE },
+        verses: [...DEFAULT_VERSES],
+        outbox: [],
+        version: CURRENT_VERSION,
+      };
+      const session = createPersistenceSession(raw, "error");
+      session.block();
+      return { state: fallbackState, session, status: "error" };
+    }
+
+    // Try sanitizing structured parts
+    const profile = sanitizeProfile(parsed.profile);
+    const verses = sanitizeVerses(parsed.verses);
+    const outbox = sanitizeOutbox(parsed.outbox);
+
     const state: VersikState = {
-      profile: sanitizeProfile(parsed.profile),
-      verses: sanitizeVerses(parsed.verses),
-      outbox: sanitizeOutbox(parsed.outbox),
+      profile,
+      verses,
+      outbox,
       version: CURRENT_VERSION,
     };
 
     const session = createPersistenceSession(raw, "ready");
     return { state, session, status: "ready" };
   } catch {
-    const state: VersikState = {
+    const fallbackState: VersikState = {
       profile: { ...DEFAULT_PROFILE },
       verses: [...DEFAULT_VERSES],
       outbox: [],
       version: CURRENT_VERSION,
     };
-    const session = createPersistenceSession(null, "error");
-    return { state, session, status: "error" };
+    const session = createPersistenceSession(raw, "error");
+    session.block();
+    return { state: fallbackState, session, status: "error" };
   }
 }
 
@@ -409,7 +462,8 @@ export function saveLocalStateSafe(
 }
 
 /**
- * Initial Sync Intent support for ProfileScreen registration
+ * Initial Sync Intent support with `versik_initial_sync_v1` key, Web Lock protection,
+ * and crypto.getRandomValues().
  */
 export function loadInitialSyncIntent(): InitialSyncIntent | null {
   try {
@@ -426,38 +480,64 @@ export function loadInitialSyncIntent(): InitialSyncIntent | null {
 }
 
 export async function createInitialSyncIntent(): Promise<InitialSyncIntent | null> {
-  try {
-    const array = new Uint8Array(32);
-    if (typeof window !== "undefined" && window.crypto && typeof window.crypto.getRandomValues === "function") {
-      window.crypto.getRandomValues(array);
-    } else {
-      for (let i = 0; i < array.length; i++) {
-        array[i] = Math.floor(Math.random() * 256);
+  const performCreation = async (): Promise<InitialSyncIntent | null> => {
+    try {
+      const existing = loadInitialSyncIntent();
+      if (existing && existing.secret) {
+        return existing;
       }
+
+      if (typeof window === "undefined" || !window.crypto || typeof window.crypto.getRandomValues !== "function") {
+        return null;
+      }
+
+      const array = new Uint8Array(32);
+      window.crypto.getRandomValues(array);
+      const secret = Array.from(array).map((b) => b.toString(16).padStart(2, "0")).join("");
+
+      const intent: InitialSyncIntent = {
+        secret,
+        userId: null,
+        createdAt: new Date().toISOString(),
+        expectedBatchCount: null,
+        batches: [],
+        status: "pending",
+        snapshot: null,
+      };
+
+      localStorage.setItem(INTENT_STORAGE_KEY, JSON.stringify(intent));
+      return intent;
+    } catch {
+      return null;
     }
-    const secret = Array.from(array).map((b) => b.toString(16).padStart(2, "0")).join("");
+  };
 
-    const intent: InitialSyncIntent = {
-      secret,
-      userId: null,
-      createdAt: new Date().toISOString(),
-      expectedBatchCount: null,
-      batches: [],
-      status: "pending",
-      snapshot: null,
-    };
-
-    localStorage.setItem(INTENT_STORAGE_KEY, JSON.stringify(intent));
-    return intent;
-  } catch {
-    return null;
+  if (typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function") {
+    try {
+      return await navigator.locks.request(
+        "versik_intent_lock",
+        { mode: "exclusive" },
+        async () => {
+          return await performCreation();
+        }
+      );
+    } catch {
+      return await performCreation();
+    }
+  } else {
+    return await performCreation();
   }
 }
 
 /**
  * Calculate streak update based on today's date and return new streak + max streak update
  */
-export function calculateUpdatedStreak(currentStreak: number, currentMaxStreak: number, lastActiveDate: string | null, referenceTimestamp?: string): { newStreak: number; newMaxStreak: number; todayStr: string } {
+export function calculateUpdatedStreak(
+  currentStreak: number,
+  currentMaxStreak: number,
+  lastActiveDate: string | null,
+  referenceTimestamp?: string
+): { newStreak: number; newMaxStreak: number; todayStr: string } {
   const today = referenceTimestamp ? new Date(referenceTimestamp) : new Date();
   const year = today.getFullYear();
   const month = String(today.getMonth() + 1).padStart(2, "0");
