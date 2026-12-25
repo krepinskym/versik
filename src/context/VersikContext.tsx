@@ -429,10 +429,15 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return { heartsDecreased: false, xpEarned: 0, newMasteryLevel: 1 };
       }
 
+      const currentState = stateRef.current;
+      const verseExists = currentState.verses.some((v) => v.id === verseId);
+      if (!verseExists) {
+        return { heartsDecreased: false, xpEarned: 0, newMasteryLevel: 1 };
+      }
+
       const nowIso = new Date().toISOString();
       const calculatedXp = isCorrect ? (customXp !== undefined ? customXp : 10) : 0;
       const activeGameMode = gameMode || "order";
-      const currentState = stateRef.current;
 
       let evaluatedHeartsDecreased = false;
       let evaluatedMastery = 1;
@@ -522,9 +527,14 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return { xpEarned: 0, newMasteryLevel: 1 };
       }
 
+      const currentState = stateRef.current;
+      const verseExists = currentState.verses.some((v) => v.id === verseId);
+      if (!verseExists) {
+        return { xpEarned: 0, newMasteryLevel: 1 };
+      }
+
       const nowIso = new Date().toISOString();
       const isCorrect = score > 1;
-      const currentState = stateRef.current;
 
       let evaluatedMastery = 1;
 
