@@ -378,7 +378,8 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const { newStreak, newMaxStreak, todayStr } = calculateUpdatedStreak(
       profile.streak,
       profile.maxStreak,
-      profile.lastActiveDate
+      profile.lastActiveDate,
+      timestampIso
     );
 
     const existingDay = profile.dailyActivity[todayStr] || {
