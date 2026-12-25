@@ -428,19 +428,19 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return { heartsDecreased: false, xpEarned: 0, newMasteryLevel: 1 };
       }
       const nowIso = new Date().toISOString();
-      let heartsDecreased = false;
-      let calculatedXp = 0;
-      let targetMastery = 1;
+      const calculatedXp = isCorrect ? (customXp !== undefined ? customXp : 10) : 0;
+      const activeGameMode = gameMode || "order";
+
+      let evaluatedHeartsDecreased = false;
+      let evaluatedMastery = 1;
 
       updateState((prev) => {
         let newHearts = prev.profile.hearts;
         if (!isCorrect) {
           if (newHearts > 0) {
             newHearts -= 1;
-            heartsDecreased = true;
+            evaluatedHeartsDecreased = true;
           }
-        } else {
-          calculatedXp = customXp !== undefined ? customXp : 10;
         }
 
         const newXp = prev.profile.xp + calculatedXp;
@@ -463,7 +463,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               mastery = Math.max(1, mastery - 1);
             }
           }
-          targetMastery = mastery;
+          evaluatedMastery = mastery;
 
           return {
             ...verse,
@@ -491,8 +491,8 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           verseId,
           isCorrect,
           xpEarned: calculatedXp,
-          gameMode: gameMode || "order",
-          masteryLevel: targetMastery,
+          gameMode: activeGameMode,
+          masteryLevel: evaluatedMastery,
         });
 
         return {
@@ -503,7 +503,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         };
       });
 
-      return { heartsDecreased, xpEarned: calculatedXp, newMasteryLevel: targetMastery };
+      return { heartsDecreased: evaluatedHeartsDecreased, xpEarned: calculatedXp, newMasteryLevel: evaluatedMastery };
     },
     [updateState]
   );
@@ -515,7 +515,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       const nowIso = new Date().toISOString();
       const isCorrect = score > 1;
-      let targetMastery = 1;
+      let evaluatedMastery = 1;
 
       updateState((prev) => {
         const newXp = prev.profile.xp + xpEarned;
@@ -538,7 +538,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               mastery = Math.max(1, mastery - 1);
             }
           }
-          targetMastery = mastery;
+          evaluatedMastery = mastery;
 
           return {
             ...verse,
@@ -565,7 +565,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           verseId,
           score,
           xpEarned,
-          masteryLevel: targetMastery,
+          masteryLevel: evaluatedMastery,
         });
 
         return {
@@ -576,7 +576,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         };
       });
 
-      return { xpEarned, newMasteryLevel: targetMastery };
+      return { xpEarned, newMasteryLevel: evaluatedMastery };
     },
     [updateState]
   );
