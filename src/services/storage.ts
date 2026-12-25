@@ -81,32 +81,48 @@ function isValidIsoDateStr(val: unknown): boolean {
   const second = parseInt(match[6], 10);
   const tz = match[8];
 
-  // Validate calendar date
-  const d = new Date(year, month - 1, day);
-  if (
-    d.getFullYear() !== year ||
-    d.getMonth() !== month - 1 ||
-    d.getDate() !== day
-  ) {
-    return false;
-  }
+  // 1. Explicit Gregorian calendar validation (avoiding JS Date 2-digit year / overflow quirks)
+  if (month < 1 || month > 12) return false;
 
-  // Validate time ranges
+  const isLeapYear = (year % 4 === 0 && year % 100 !== 0) || (year % 400 === 0);
+  const daysInMonth = [
+    31,
+    isLeapYear ? 29 : 28,
+    31,
+    30,
+    31,
+    30,
+    31,
+    31,
+    30,
+    31,
+    30,
+    31,
+  ];
+
+  if (day < 1 || day > daysInMonth[month - 1]) return false;
+
+  // 2. Validate time ranges
   if (hour < 0 || hour > 23) return false;
   if (minute < 0 || minute > 59) return false;
   if (second < 0 || second > 59) return false;
 
-  // Validate timezone offset format if not Z
+  // 3. Strict timezone offset validation
   if (tz !== "Z") {
     const tzClean = tz.includes(":") ? tz : tz.slice(0, 3) + ":" + tz.slice(3);
     const tzMatch = tzClean.match(/^([+-])(\d{2}):(\d{2})$/);
     if (!tzMatch) return false;
     const tzHours = parseInt(tzMatch[2], 10);
     const tzMinutes = parseInt(tzMatch[3], 10);
-    if (tzHours > 23 || tzMinutes > 59) return false;
+
+    // Max absolute offset 14:00, and if hour is 14 minutes must be 00
+    const totalMinutesOffset = tzHours * 60 + tzMinutes;
+    if (totalMinutesOffset > 14 * 60) return false;
+    if (tzHours === 14 && tzMinutes > 0) return false;
+    if (tzMinutes > 59) return false;
   }
 
-  // Final verification that Date can parse it without overflow/normalization
+  // 4. Final verification via Date parse
   const parsed = new Date(val);
   return !isNaN(parsed.getTime());
 }
@@ -1017,7 +1033,7 @@ export function calculateUpdatedStreak(
 
 /**
  * Helper to generate a unique UUID v4 for outbox event_id
-*/
+ */
 export function generateEventId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
