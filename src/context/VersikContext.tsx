@@ -306,7 +306,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       decreased = true;
       const nextHearts = Math.max(0, prev.profile.hearts - 1);
-      const event = createOutboxEvent("HEARTS_REFILLED", { hearts: nextHearts, reason: "used" }); // or heart used event
+      const event = createOutboxEvent("HEART_USED", { hearts: nextHearts });
       return {
         ...prev,
         profile: {
