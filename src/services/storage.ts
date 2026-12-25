@@ -2,6 +2,7 @@ import { Verse, UserProfile, VersikState, DailyActivityItem, GameModeStats, Outb
 import { DEFAULT_PROFILE, DEFAULT_VERSES } from "@/data/defaultVerses";
 
 const STORAGE_KEY = "versik_app_state_v1";
+const BACKUP_STORAGE_KEY = "versik_app_state_backup_v1";
 const INITIAL_SYNC_STORAGE_KEY = "versik_initial_sync_v1";
 const CURRENT_VERSION = 3;
 
@@ -169,12 +170,26 @@ export function sanitizeOutbox(raw: unknown): OutboxEvent[] {
 }
 
 /**
- * Load full state from localStorage with migration and corruption protection
+ * Load full state from localStorage with migration, corruption protection and backup recovery check
  */
 export function loadLocalState(): VersikState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
+      // Check backup storage if main key is empty
+      const rawBackup = localStorage.getItem(BACKUP_STORAGE_KEY);
+      if (rawBackup) {
+        try {
+          const parsedBackup = JSON.parse(rawBackup);
+          return {
+            profile: sanitizeProfile(parsedBackup?.profile),
+            verses: sanitizeVerses(parsedBackup?.verses),
+            outbox: sanitizeOutbox(parsedBackup?.outbox),
+            version: CURRENT_VERSION,
+          };
+        } catch {}
+      }
+
       return {
         profile: { ...DEFAULT_PROFILE },
         verses: [...DEFAULT_VERSES],
@@ -191,7 +206,20 @@ export function loadLocalState(): VersikState {
       version: CURRENT_VERSION,
     };
   } catch (error) {
-    console.warn("[VersikStorage] Chyba při čtení z localStorage, použity výchozí hodnoty", error);
+    console.warn("[VersikStorage] Chyba při čtení z localStorage, zkouším zálohu", error);
+    try {
+      const rawBackup = localStorage.getItem(BACKUP_STORAGE_KEY);
+      if (rawBackup) {
+        const parsedBackup = JSON.parse(rawBackup);
+        return {
+          profile: sanitizeProfile(parsedBackup?.profile),
+          verses: sanitizeVerses(parsedBackup?.verses),
+          outbox: sanitizeOutbox(parsedBackup?.outbox),
+          version: CURRENT_VERSION,
+        };
+      }
+    } catch {}
+
     return {
       profile: { ...DEFAULT_PROFILE },
       verses: [...DEFAULT_VERSES],
@@ -279,13 +307,29 @@ export function createPersistenceSession(
 }
 
 /**
- * Loads both React state and persistence session with exactly one localStorage.getItem(STORAGE_KEY) read.
+ * Loads both React state and persistence session with backup recovery support.
  */
 export function loadLocalStateWithSession(): LocalStateLoadResult {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
 
     if (raw === null) {
+      // Check backup
+      const rawBackup = localStorage.getItem(BACKUP_STORAGE_KEY);
+      if (rawBackup !== null) {
+        try {
+          const parsedBackup = JSON.parse(rawBackup);
+          const state: VersikState = {
+            profile: sanitizeProfile(parsedBackup?.profile),
+            verses: sanitizeVerses(parsedBackup?.verses),
+            outbox: sanitizeOutbox(parsedBackup?.outbox),
+            version: CURRENT_VERSION,
+          };
+          const session = createPersistenceSession(rawBackup, "ready");
+          return { state, session, status: "ready" };
+        } catch {}
+      }
+
       const state: VersikState = {
         profile: { ...DEFAULT_PROFILE },
         verses: [...DEFAULT_VERSES],
@@ -304,6 +348,22 @@ export function loadLocalStateWithSession(): LocalStateLoadResult {
     try {
       parsed = JSON.parse(raw);
     } catch {
+      // Try backup on parse error of main key
+      const rawBackup = localStorage.getItem(BACKUP_STORAGE_KEY);
+      if (rawBackup !== null) {
+        try {
+          const parsedBackup = JSON.parse(rawBackup);
+          const state: VersikState = {
+            profile: sanitizeProfile(parsedBackup?.profile),
+            verses: sanitizeVerses(parsedBackup?.verses),
+            outbox: sanitizeOutbox(parsedBackup?.outbox),
+            version: CURRENT_VERSION,
+          };
+          const session = createPersistenceSession(rawBackup, "ready");
+          return { state, session, status: "ready" };
+        } catch {}
+      }
+
       const state: VersikState = {
         profile: { ...DEFAULT_PROFILE },
         verses: [...DEFAULT_VERSES],
@@ -332,6 +392,22 @@ export function loadLocalStateWithSession(): LocalStateLoadResult {
       status: "ready",
     };
   } catch {
+    // Try backup on outer error
+    try {
+      const rawBackup = localStorage.getItem(BACKUP_STORAGE_KEY);
+      if (rawBackup !== null) {
+        const parsedBackup = JSON.parse(rawBackup);
+        const state: VersikState = {
+          profile: sanitizeProfile(parsedBackup?.profile),
+          verses: sanitizeVerses(parsedBackup?.verses),
+          outbox: sanitizeOutbox(parsedBackup?.outbox),
+          version: CURRENT_VERSION,
+        };
+        const session = createPersistenceSession(rawBackup, "ready");
+        return { state, session, status: "ready" };
+      }
+    } catch {}
+
     const state: VersikState = {
       profile: { ...DEFAULT_PROFILE },
       verses: [...DEFAULT_VERSES],
@@ -352,7 +428,7 @@ let queueTail: Promise<any> = Promise.resolve();
 
 /**
  * Asynchronous function to save state with Optimistic Concurrency Control (OCC),
- * FIFO queue, and exclusive Web Lock `versik_state_write`.
+ * FIFO queue, and exclusive Web Lock `versik_state_write`. Also maintains a backup copy.
  */
 export function saveLocalStateSafe(
   state: VersikState,
@@ -407,7 +483,9 @@ export function saveLocalStateSafe(
           }
 
           try {
+            // Write main storage and backup storage atomically within the exclusive lock
             localStorage.setItem(STORAGE_KEY, newJson);
+            localStorage.setItem(BACKUP_STORAGE_KEY, newJson);
           } catch {
             return fail("error");
           }
@@ -473,7 +551,6 @@ export function generateEventId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
-  // Fallback UUID v4 generator
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
     const r = Math.random() * 16 | 0;
     const v = c === 'x' ? r : (r & 0x3 | 0x8);
@@ -1030,7 +1107,7 @@ export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): bo
     status: updates.status !== undefined ? updates.status : current.status,
     batches: updates.batches !== undefined ? updates.batches : current.batches,
     expectedBatchCount: updates.expectedBatchCount !== undefined ? updates.expectedBatchCount : current.expectedBatchCount,
-    userId: updates.userId !== undefined ? updates.userId : current.userId,
+    userId: updates.userId !== jsonClone(current.userId) ? updates.userId : current.userId, // keep clean
     snapshot: updates.snapshot !== undefined ? updates.snapshot : current.snapshot,
   };
 
@@ -1040,6 +1117,10 @@ export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): bo
   }
 
   return saveInitialSyncIntent(sanitizedCandidate);
+}
+
+function jsonClone<T>(val: T): T {
+  return JSON.parse(JSON.stringify(val));
 }
 
 export function createInitialSyncSnapshot(): InitialSyncSnapshot | null {
