@@ -63,6 +63,7 @@ const VersikContext = createContext<VersikContextValue | undefined>(undefined);
 export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [initialData] = useState(() => loadLocalStateWithSession());
   const [state, setState] = useState<VersikState>(initialData.state);
+  const stateRef = useRef<VersikState>(initialData.state);
   const sessionRef = useRef<PersistenceSession>(initialData.session);
   const initialSanitizedJsonRef = useRef<string>(JSON.stringify(initialData.state));
 
@@ -76,6 +77,13 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const saveSequenceRef = useRef(0);
   const saveDisabledRef = useRef(initialData.status === "error");
+
+  const updateState = useCallback((updater: (prev: VersikState) => VersikState): VersikState => {
+    const nextState = updater(stateRef.current);
+    stateRef.current = nextState;
+    setState(nextState);
+    return nextState;
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -215,7 +223,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const touchStreak = useCallback(() => {
     if (saveDisabledRef.current) return;
-    setState((prev) => {
+    updateState((prev) => {
       const { newStreak, newMaxStreak, todayStr } = calculateUpdatedStreak(
         prev.profile.streak,
         prev.profile.maxStreak,
@@ -242,7 +250,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         outbox: [...prev.outbox, event],
       };
     });
-  }, []);
+  }, [updateState]);
 
   const addVerse = useCallback((input: NewVerseInput): Verse | null => {
     if (saveDisabledRef.current) {
@@ -263,34 +271,34 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const event = createOutboxEvent("VERSE_CREATED", { verse: newVerse });
 
-    setState((prev) => ({
+    updateState((prev) => ({
       ...prev,
       verses: [newVerse, ...prev.verses],
       outbox: [...prev.outbox, event],
     }));
 
     return newVerse;
-  }, []);
+  }, [updateState]);
 
   const updateVerse = useCallback((id: string, updates: Partial<Verse>) => {
     if (saveDisabledRef.current) return;
     const event = createOutboxEvent("VERSE_UPDATED", { id, updates });
-    setState((prev) => ({
+    updateState((prev) => ({
       ...prev,
       verses: prev.verses.map((v) => (v.id === id ? { ...v, ...updates } : v)),
       outbox: [...prev.outbox, event],
     }));
-  }, []);
+  }, [updateState]);
 
   const deleteVerse = useCallback((id: string) => {
     if (saveDisabledRef.current) return;
     const event = createOutboxEvent("VERSE_DELETED", { id });
-    setState((prev) => ({
+    updateState((prev) => ({
       ...prev,
       verses: prev.verses.filter((v) => v.id !== id),
       outbox: [...prev.outbox, event],
     }));
-  }, []);
+  }, [updateState]);
 
   const getVerseById = useCallback(
     (id: string) => state.verses.find((v) => v.id === id),
@@ -300,7 +308,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const useHeart = useCallback((): boolean => {
     if (saveDisabledRef.current) return false;
     let decreased = false;
-    setState((prev) => {
+    updateState((prev) => {
       if (prev.profile.hearts <= 0) {
         return prev;
       }
@@ -318,11 +326,11 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       };
     });
     return decreased;
-  }, []);
+  }, [updateState]);
 
   const refillHearts = useCallback((amount?: number) => {
     if (saveDisabledRef.current) return;
-    setState((prev) => {
+    updateState((prev) => {
       const targetHearts = amount !== undefined 
         ? Math.min(prev.profile.maxHearts, prev.profile.hearts + amount)
         : prev.profile.maxHearts;
@@ -340,12 +348,12 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         outbox: [...prev.outbox, event],
       };
     });
-  }, []);
+  }, [updateState]);
 
   const addXp = useCallback((amount: number) => {
     if (saveDisabledRef.current) return;
     if (amount <= 0) return;
-    setState((prev) => {
+    updateState((prev) => {
       const newXp = prev.profile.xp + amount;
       const event = createOutboxEvent("XP_ADDED", { amount, totalXp: newXp });
       return {
@@ -358,7 +366,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         outbox: [...prev.outbox, event],
       };
     });
-  }, []);
+  }, [updateState]);
 
   const updateProfileActivityAndStats = (
     profile: UserProfile,
@@ -424,7 +432,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       let calculatedXp = 0;
       let targetMastery = 1;
 
-      setState((prev) => {
+      updateState((prev) => {
         let newHearts = prev.profile.hearts;
         if (!isCorrect) {
           if (newHearts > 0) {
@@ -497,7 +505,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       return { heartsDecreased, xpEarned: calculatedXp, newMasteryLevel: targetMastery };
     },
-    []
+    [updateState]
   );
 
   const recordVanishingAssessment = useCallback(
@@ -509,7 +517,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const isCorrect = score > 1;
       let targetMastery = 1;
 
-      setState((prev) => {
+      updateState((prev) => {
         const newXp = prev.profile.xp + xpEarned;
 
         const updatedVerses = prev.verses.map((verse) => {
@@ -570,7 +578,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       return { xpEarned, newMasteryLevel: targetMastery };
     },
-    []
+    [updateState]
   );
 
   const resetToDefaults = useCallback(() => {
@@ -581,8 +589,8 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       outbox: [createOutboxEvent("STATE_RESET", {})],
       version: 3,
     };
-    setState(fresh);
-  }, []);
+    updateState(() => fresh);
+  }, [updateState]);
 
   const exportToCsv = useCallback((): string => {
     const BOM = "\uFEFF";
@@ -667,7 +675,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
 
     if (newVerses.length > 0) {
-      setState((prev) => ({
+      updateState((prev) => ({
         ...prev,
         verses: [...newVerses, ...prev.verses],
         outbox: [...prev.outbox, ...newOutboxEvents],
@@ -675,7 +683,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
 
     return { added: newVerses.length, errors };
-  }, []);
+  }, [updateState]);
 
   const isPersistenceBlocked = syncStatus === "error" || saveDisabledRef.current;
 
