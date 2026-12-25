@@ -48,6 +48,7 @@ export type OutboxEventType =
   | "XP_ADDED"
   | "STREAK_TOUCHED"
   | "HEARTS_REFILLED"
+  | "HEART_USED"
   | "STATE_RESET";
 
 export interface OutboxEvent {
