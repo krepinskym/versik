@@ -52,6 +52,8 @@ export interface InitialSyncIntent {
 }
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[4][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const HEX_64_REGEX = /^[0-9a-f]{64}$/;
 
 function isValidDateStr(val: unknown): boolean {
   if (typeof val !== "string" || !DATE_REGEX.test(val)) return false;
@@ -69,72 +71,82 @@ function isValidIsoDateStr(val: unknown): boolean {
   return !isNaN(d.getTime());
 }
 
+function isNonNegativeNumber(val: unknown): boolean {
+  return typeof val === "number" && !isNaN(val) && isFinite(val) && val >= 0;
+}
+
+function isPositiveInteger(val: unknown): boolean {
+  return typeof val === "number" && !isNaN(val) && isFinite(val) && Number.isInteger(val) && val > 0;
+}
+
+function isMasteryLevel(val: unknown): boolean {
+  return typeof val === "number" && !isNaN(val) && isFinite(val) && Number.isInteger(val) && val >= 1 && val <= 5;
+}
+
 /**
- * Validates and repairs user profile data from raw storage
+ * Strict Verse sanitization/validation
  */
-export function sanitizeProfile(raw: unknown): UserProfile {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { ...DEFAULT_PROFILE };
+function sanitizeVerseItem(item: unknown): Verse {
+  if (!item || typeof item !== "object" || Array.isArray(item)) {
+    throw new Error("Invalid verse item: not an object");
+  }
+  const v = item as any;
+
+  if (typeof v.id !== "string" || !v.id.trim()) {
+    throw new Error("Verse missing or invalid id");
+  }
+  if (typeof v.reference !== "string" || !v.reference.trim()) {
+    throw new Error("Verse missing or invalid reference");
+  }
+  if (typeof v.text !== "string" || !v.text.trim()) {
+    throw new Error("Verse missing or invalid text");
+  }
+  if (typeof v.translation !== "string" || !v.translation.trim()) {
+    throw new Error("Verse missing or invalid translation");
+  }
+  if (typeof v.category !== "string" || !v.category.trim()) {
+    throw new Error("Verse missing or invalid category");
+  }
+  if (!isMasteryLevel(v.masteryLevel)) {
+    throw new Error("Verse has invalid masteryLevel");
+  }
+  if (!isNonNegativeNumber(v.correctCount) || !Number.isInteger(v.correctCount)) {
+    throw new Error("Verse has invalid correctCount");
+  }
+  if (!isNonNegativeNumber(v.mistakesCount) || !Number.isInteger(v.mistakesCount)) {
+    throw new Error("Verse has invalid mistakesCount");
+  }
+  if (v.lastPracticedAt !== null && !isValidIsoDateStr(v.lastPracticedAt)) {
+    throw new Error("Verse has invalid lastPracticedAt");
+  }
+  if (v.createdAt !== undefined && !isValidIsoDateStr(v.createdAt)) {
+    throw new Error("Verse has invalid createdAt");
   }
 
-  const p = raw as Partial<UserProfile>;
-  const hearts = typeof p.hearts === "number" && !isNaN(p.hearts) 
-    ? Math.max(0, Math.min(5, Math.floor(p.hearts))) 
-    : 5;
-  const maxHearts = 5;
-  const xp = typeof p.xp === "number" && !isNaN(p.xp) ? Math.max(0, Math.floor(p.xp)) : 0;
-  const streak = typeof p.streak === "number" && !isNaN(p.streak) ? Math.max(0, Math.floor(p.streak)) : 0;
-  const maxStreakRaw = typeof p.maxStreak === "number" && !isNaN(p.maxStreak) ? Math.max(0, Math.floor(p.maxStreak)) : streak;
-  const maxStreak = Math.max(streak, maxStreakRaw);
-
-  const lastActiveDate = isValidDateStr(p.lastActiveDate) ? (p.lastActiveDate as string) : null;
-  const lastHeartRefillAt = isValidIsoDateStr(p.lastHeartRefillAt) ? (p.lastHeartRefillAt as string) : null;
-  const updatedAt = isValidIsoDateStr(p.updatedAt) ? (p.updatedAt as string) : new Date().toISOString();
-
-  // Sanitize dailyActivity
-  const dailyActivity: Record<string, any> = {};
-  if (p.dailyActivity && typeof p.dailyActivity === "object" && !Array.isArray(p.dailyActivity)) {
-    for (const [dateKey, val] of Object.entries(p.dailyActivity)) {
-      if (!isValidDateStr(dateKey)) continue;
-      if (val && typeof val === "object" && !Array.isArray(val)) {
-        const item = val as any;
-        dailyActivity[dateKey] = {
-          date: isValidDateStr(item.date) ? item.date : dateKey,
-          practicesCount: typeof item.practicesCount === "number" && !isNaN(item.practicesCount) ? Math.max(0, Math.floor(item.practicesCount)) : 0,
-          correctCount: typeof item.correctCount === "number" && !isNaN(item.correctCount) ? Math.max(0, Math.floor(item.correctCount)) : 0,
-          mistakesCount: typeof item.mistakesCount === "number" && !isNaN(item.mistakesCount) ? Math.max(0, Math.floor(item.mistakesCount)) : 0,
-          xpEarned: typeof item.xpEarned === "number" && !isNaN(item.xpEarned) ? Math.max(0, Math.floor(item.xpEarned)) : 0,
-        };
-      }
+  // Check unexpected keys in verse
+  const allowedKeys = new Set(["id", "reference", "text", "translation", "category", "masteryLevel", "correctCount", "mistakesCount", "lastPracticedAt", "createdAt"]);
+  for (const key of Object.keys(v)) {
+    if (!allowedKeys.has(key)) {
+      throw new Error(`Unexpected key in verse: ${key}`);
     }
   }
 
-  // Sanitize gameModeStats
-  const gm = p.gameModeStats as any;
-  const gameModeStats = {
-    order: gm && typeof gm.order === "number" && !isNaN(gm.order) ? Math.max(0, Math.floor(gm.order)) : 0,
-    blanks: gm && typeof gm.blanks === "number" && !isNaN(gm.blanks) ? Math.max(0, Math.floor(gm.blanks)) : 0,
-    quiz: gm && typeof gm.quiz === "number" && !isNaN(gm.quiz) ? Math.max(0, Math.floor(gm.quiz)) : 0,
-    vanishing: gm && typeof gm.vanishing === "number" && !isNaN(gm.vanishing) ? Math.max(0, Math.floor(gm.vanishing)) : 0,
-  };
-
   return {
-    hearts,
-    maxHearts,
-    xp,
-    streak,
-    maxStreak,
-    lastActiveDate,
-    lastHeartRefillAt,
-    updatedAt,
-    dailyActivity,
-    gameModeStats,
+    id: v.id.trim(),
+    reference: v.reference.trim(),
+    text: v.text.trim(),
+    translation: v.translation.trim(),
+    category: v.category.trim(),
+    masteryLevel: v.masteryLevel,
+    correctCount: v.correctCount,
+    mistakesCount: v.mistakesCount,
+    lastPracticedAt: v.lastPracticedAt,
+    createdAt: v.createdAt,
   };
 }
 
 /**
- * Validates and repairs verses list from raw storage.
- * If any item is invalid or duplicate IDs exist, we fail sanitization by throwing or returning null/empty triggering error block.
+ * Strict verses validation
  */
 export function sanitizeVerses(raw: unknown): Verse[] {
   if (!Array.isArray(raw)) {
@@ -145,54 +157,249 @@ export function sanitizeVerses(raw: unknown): Verse[] {
   const seenIds = new Set<string>();
 
   for (const item of raw) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) {
-      throw new Error("Invalid verse item format");
+    const verse = sanitizeVerseItem(item);
+    if (seenIds.has(verse.id)) {
+      throw new Error(`Duplicate verse ID found: ${verse.id}`);
     }
-    const v = item as any;
-
-    if (!v.reference || !v.text || typeof v.reference !== "string" || typeof v.text !== "string") {
-      throw new Error("Verse missing reference or text");
-    }
-
-    if (typeof v.id !== "string" || !v.id.trim()) {
-      throw new Error("Verse missing ID");
-    }
-
-    const id = v.id.trim();
-    if (seenIds.has(id)) {
-      throw new Error(`Duplicate verse ID found: ${id}`);
-    }
-    seenIds.add(id);
-
-    const mastery = typeof v.masteryLevel === "number" && !isNaN(v.masteryLevel)
-      ? Math.max(1, Math.min(5, Math.floor(v.masteryLevel)))
-      : 1;
-
-    const correctCount = typeof v.correctCount === "number" && !isNaN(v.correctCount) ? Math.max(0, Math.floor(v.correctCount)) : 0;
-    const mistakesCount = typeof v.mistakesCount === "number" && !isNaN(v.mistakesCount) ? Math.max(0, Math.floor(v.mistakesCount)) : 0;
-    const lastPracticedAt = isValidIsoDateStr(v.lastPracticedAt) ? (v.lastPracticedAt as string) : null;
-    const createdAt = isValidIsoDateStr(v.createdAt) ? (v.createdAt as string) : undefined;
-
-    sanitized.push({
-      id,
-      reference: v.reference.trim(),
-      text: v.text.trim(),
-      translation: typeof v.translation === "string" && v.translation.trim() ? v.translation.trim() : "ČEP",
-      category: typeof v.category === "string" && v.category.trim() ? v.category.trim() : "Obecné",
-      masteryLevel: mastery,
-      correctCount,
-      mistakesCount,
-      lastPracticedAt,
-      createdAt,
-    });
+    seenIds.add(verse.id);
+    sanitized.push(verse);
   }
 
   return sanitized;
 }
 
 /**
- * Validates and repairs outbox events from raw storage.
- * Throws on unknown event type or invalid structure so loadLocalStateWithSession safely catches it as error.
+ * Strict Profile validation and sanitization
+ */
+export function sanitizeProfile(raw: unknown): UserProfile {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Invalid profile: not an object");
+  }
+
+  const p = raw as Partial<UserProfile>;
+
+  if (!isNonNegativeNumber(p.hearts) || !Number.isInteger(p.hearts) || p.hearts > 5) {
+    throw new Error("Profile has invalid hearts");
+  }
+  if (!isNonNegativeNumber(p.maxHearts) || !Number.isInteger(p.maxHearts) || p.maxHearts !== 5) {
+    throw new Error("Profile has invalid maxHearts");
+  }
+  if (!isNonNegativeNumber(p.xp) || !Number.isInteger(p.xp)) {
+    throw new Error("Profile has invalid xp");
+  }
+  if (!isNonNegativeNumber(p.streak) || !Number.isInteger(p.streak)) {
+    throw new Error("Profile has invalid streak");
+  }
+  if (!isNonNegativeNumber(p.maxStreak) || !Number.isInteger(p.maxStreak) || p.maxStreak < p.streak) {
+    throw new Error("Profile has invalid maxStreak");
+  }
+
+  if (p.lastActiveDate !== null && !isValidDateStr(p.lastActiveDate)) {
+    throw new Error("Profile has invalid lastActiveDate");
+  }
+  if (p.lastHeartRefillAt !== null && !isValidIsoDateStr(p.lastHeartRefillAt)) {
+    throw new Error("Profile has invalid lastHeartRefillAt");
+  }
+  if (!isValidIsoDateStr(p.updatedAt)) {
+    throw new Error("Profile has invalid updatedAt");
+  }
+
+  // Validate dailyActivity
+  if (!p.dailyActivity || typeof p.dailyActivity !== "object" || Array.isArray(p.dailyActivity)) {
+    throw new Error("Profile dailyActivity is missing or invalid");
+  }
+
+  const dailyActivity: Record<string, any> = {};
+  for (const [dateKey, val] of Object.entries(p.dailyActivity)) {
+    if (!isValidDateStr(dateKey)) {
+      throw new Error(`Invalid dailyActivity date key: ${dateKey}`);
+    }
+    if (!val || typeof val !== "object" || Array.isArray(val)) {
+      throw new Error(`Invalid dailyActivity item for date: ${dateKey}`);
+    }
+    const item = val as any;
+    if (item.date !== dateKey || !isValidDateStr(item.date)) {
+      throw new Error(`Invalid dailyActivity item date property for key: ${dateKey}`);
+    }
+    if (!isNonNegativeNumber(item.practicesCount) || !Number.isInteger(item.practicesCount)) {
+      throw new Error("Invalid dailyActivity practicesCount");
+    }
+    if (!isNonNegativeNumber(item.correctCount) || !Number.isInteger(item.correctCount)) {
+      throw new Error("Invalid dailyActivity correctCount");
+    }
+    if (!isNonNegativeNumber(item.mistakesCount) || !Number.isInteger(item.mistakesCount)) {
+      throw new Error("Invalid dailyActivity mistakesCount");
+    }
+    if (!isNonNegativeNumber(item.xpEarned) || !Number.isInteger(item.xpEarned)) {
+      throw new Error("Invalid dailyActivity xpEarned");
+    }
+
+    const allowedDailyKeys = new Set(["date", "practicesCount", "correctCount", "mistakesCount", "xpEarned"]);
+    for (const dk of Object.keys(item)) {
+      if (!allowedDailyKeys.has(dk)) {
+        throw new Error(`Unexpected key in dailyActivity item: ${dk}`);
+      }
+    }
+
+    dailyActivity[dateKey] = {
+      date: item.date,
+      practicesCount: item.practicesCount,
+      correctCount: item.correctCount,
+      mistakesCount: item.mistakesCount,
+      xpEarned: item.xpEarned,
+    };
+  }
+
+  // Validate gameModeStats
+  if (!p.gameModeStats || typeof p.gameModeStats !== "object" || Array.isArray(p.gameModeStats)) {
+    throw new Error("Profile gameModeStats is missing or invalid");
+  }
+  const gm = p.gameModeStats as any;
+  if (!isNonNegativeNumber(gm.order) || !Number.isInteger(gm.order) ||
+      !isNonNegativeNumber(gm.blanks) || !Number.isInteger(gm.blanks) ||
+      !isNonNegativeNumber(gm.quiz) || !Number.isInteger(gm.quiz) ||
+      !isNonNegativeNumber(gm.vanishing) || !Number.isInteger(gm.vanishing)) {
+    throw new Error("Profile gameModeStats contains invalid values");
+  }
+
+  const allowedGmKeys = new Set(["order", "blanks", "quiz", "vanishing"]);
+  for (const gk of Object.keys(gm)) {
+    if (!allowedGmKeys.has(gk)) {
+      throw new Error(`Unexpected key in gameModeStats: ${gk}`);
+    }
+  }
+
+  const gameModeStats = {
+    order: gm.order,
+    blanks: gm.blanks,
+    quiz: gm.quiz,
+    vanishing: gm.vanishing,
+  };
+
+  const allowedProfileKeys = new Set(["hearts", "maxHearts", "xp", "streak", "maxStreak", "lastActiveDate", "lastHeartRefillAt", "updatedAt", "dailyActivity", "gameModeStats"]);
+  for (const pk of Object.keys(p)) {
+    if (!allowedProfileKeys.has(pk)) {
+      throw new Error(`Unexpected key in profile: ${pk}`);
+    }
+  }
+
+  return {
+    hearts: p.hearts,
+    maxHearts: p.maxHearts,
+    xp: p.xp,
+    streak: p.streak,
+    maxStreak: p.maxStreak,
+    lastActiveDate: p.lastActiveDate,
+    lastHeartRefillAt: p.lastHeartRefillAt,
+    updatedAt: p.updatedAt,
+    dailyActivity,
+    gameModeStats,
+  };
+}
+
+/**
+ * Strict Outbox validation per event_type payload
+ */
+function sanitizeOutboxPayload(eventType: OutboxEventType, payload: unknown): Record<string, any> {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error(`Payload for ${eventType} must be an object`);
+  }
+  const p = payload as any;
+
+  switch (eventType) {
+    case "STREAK_TOUCHED": {
+      if (!isNonNegativeNumber(p.streak) || !Number.isInteger(p.streak)) throw new Error("STREAK_TOUCHED invalid streak");
+      if (!isNonNegativeNumber(p.maxStreak) || !Number.isInteger(p.maxStreak)) throw new Error("STREAK_TOUCHED invalid maxStreak");
+      if (!isValidDateStr(p.lastActiveDate)) throw new Error("STREAK_TOUCHED invalid lastActiveDate");
+      if (Object.keys(p).length !== 3) throw new Error("STREAK_TOUCHED unexpected payload keys");
+      return { streak: p.streak, maxStreak: p.maxStreak, lastActiveDate: p.lastActiveDate };
+    }
+    case "VERSE_CREATED": {
+      const verse = sanitizeVerseItem(p.verse);
+      if (Object.keys(p).length !== 1) throw new Error("VERSE_CREATED unexpected payload keys");
+      return { verse };
+    }
+    case "VERSE_UPDATED": {
+      if (typeof p.id !== "string" || !p.id.trim()) throw new Error("VERSE_UPDATED invalid id");
+      if (!p.updates || typeof p.updates !== "object" || Array.isArray(p.updates)) throw new Error("VERSE_UPDATED invalid updates");
+      
+      const allowedUpdateKeys = new Set(["id", "reference", "text", "translation", "category", "masteryLevel", "correctCount", "mistakesCount", "lastPracticedAt", "createdAt"]);
+      const updates: Partial<Verse> = {};
+      for (const [uk, uv] of Object.entries(p.updates)) {
+        if (!allowedUpdateKeys.has(uk)) throw new Error(`VERSE_UPDATED unexpected update key: ${uk}`);
+        if (uk === "id" && (typeof uv !== "string" || !uv.trim())) throw new Error("VERSE_UPDATED invalid update id");
+        if ((uk === "reference" || uk === "text" || uk === "translation" || uk === "category") && (typeof uv !== "string" || !uv.trim())) throw new Error(`VERSE_UPDATED invalid update ${uk}`);
+        if (uk === "masteryLevel" && !isMasteryLevel(uv)) throw new Error("VERSE_UPDATED invalid update masteryLevel");
+        if ((uk === "correctCount" || uk === "mistakesCount") && (!isNonNegativeNumber(uv) || !Number.isInteger(uv))) throw new Error(`VERSE_UPDATED invalid update ${uk}`);
+        if (uk === "lastPracticedAt" && uv !== null && !isValidIsoDateStr(uv)) throw new Error("VERSE_UPDATED invalid update lastPracticedAt");
+        if (uk === "createdAt" && uv !== undefined && !isValidIsoDateStr(uv)) throw new Error("VERSE_UPDATED invalid update createdAt");
+        (updates as any)[uk] = uv;
+      }
+
+      if (Object.keys(p).length !== 2) throw new Error("VERSE_UPDATED unexpected payload keys");
+      return { id: p.id.trim(), updates };
+    }
+    case "VERSE_DELETED": {
+      if (typeof p.id !== "string" || !p.id.trim()) throw new Error("VERSE_DELETED invalid id");
+      if (Object.keys(p).length !== 1) throw new Error("VERSE_DELETED unexpected payload keys");
+      return { id: p.id.trim() };
+    }
+    case "HEART_USED": {
+      if (!isNonNegativeNumber(p.hearts) || !Number.isInteger(p.hearts)) throw new Error("HEART_USED invalid hearts");
+      if (Object.keys(p).length !== 1) throw new Error("HEART_USED unexpected payload keys");
+      return { hearts: p.hearts };
+    }
+    case "HEARTS_REFILLED": {
+      if (!isNonNegativeNumber(p.hearts) || !Number.isInteger(p.hearts)) throw new Error("HEARTS_REFILLED invalid hearts");
+      if (Object.keys(p).length !== 1) throw new Error("HEARTS_REFILLED unexpected payload keys");
+      return { hearts: p.hearts };
+    }
+    case "XP_ADDED": {
+      if (!isPositiveInteger(p.amount)) throw new Error("XP_ADDED invalid amount");
+      if (!isNonNegativeNumber(p.totalXp) || !Number.isInteger(p.totalXp)) throw new Error("XP_ADDED invalid totalXp");
+      if (Object.keys(p).length !== 2) throw new Error("XP_ADDED unexpected payload keys");
+      return { amount: p.amount, totalXp: p.totalXp };
+    }
+    case "PRACTICE_RECORDED": {
+      if (typeof p.verseId !== "string" || !p.verseId.trim()) throw new Error("PRACTICE_RECORDED invalid verseId");
+      if (typeof p.isCorrect !== "boolean") throw new Error("PRACTICE_RECORDED invalid isCorrect");
+      if (!isNonNegativeNumber(p.xpEarned) || !Number.isInteger(p.xpEarned)) throw new Error("PRACTICE_RECORDED invalid xpEarned");
+      const validGameModes = ["order", "blanks", "quiz", "vanishing"];
+      if (typeof p.gameMode !== "string" || !validGameModes.includes(p.gameMode)) throw new Error("PRACTICE_RECORDED invalid gameMode");
+      if (!isMasteryLevel(p.masteryLevel)) throw new Error("PRACTICE_RECORDED invalid masteryLevel");
+      if (Object.keys(p).length !== 5) throw new Error("PRACTICE_RECORDED unexpected payload keys");
+      return {
+        verseId: p.verseId.trim(),
+        isCorrect: p.isCorrect,
+        xpEarned: p.xpEarned,
+        gameMode: p.gameMode,
+        masteryLevel: p.masteryLevel,
+      };
+    }
+    case "VANISHING_RECORDED": {
+      if (typeof p.verseId !== "string" || !p.verseId.trim()) throw new Error("VANISHING_RECORDED invalid verseId");
+      if (!isNonNegativeNumber(p.score)) throw new Error("VANISHING_RECORDED invalid score");
+      if (!isNonNegativeNumber(p.xpEarned) || !Number.isInteger(p.xpEarned)) throw new Error("VANISHING_RECORDED invalid xpEarned");
+      if (!isMasteryLevel(p.masteryLevel)) throw new Error("VANISHING_RECORDED invalid masteryLevel");
+      if (Object.keys(p).length !== 4) throw new Error("VANISHING_RECORDED unexpected payload keys");
+      return {
+        verseId: p.verseId.trim(),
+        score: p.score,
+        xpEarned: p.xpEarned,
+        masteryLevel: p.masteryLevel,
+      };
+    }
+    case "STATE_RESET": {
+      if (Object.keys(p).length !== 0) throw new Error("STATE_RESET payload must be empty");
+      return {};
+    }
+    default:
+      throw new Error(`Unknown event type: ${eventType}`);
+  }
+}
+
+/**
+ * Strict outbox validation
  */
 export function sanitizeOutbox(raw: unknown): OutboxEvent[] {
   if (!Array.isArray(raw)) {
@@ -214,16 +421,23 @@ export function sanitizeOutbox(raw: unknown): OutboxEvent[] {
 
   const validStatuses = ["pending", "processing", "synced", "failed"];
   const sanitized: OutboxEvent[] = [];
+  const seenEventIds = new Set<string>();
 
   for (const item of raw) {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
-      throw new Error("Invalid outbox item format");
+      throw new Error("Invalid outbox item: not an object");
     }
     const e = item as any;
 
     if (typeof e.event_id !== "string" || !e.event_id.trim()) {
-      throw new Error("Outbox event missing event_id");
+      throw new Error("Outbox event missing or invalid event_id");
     }
+    const eventId = e.event_id.trim();
+    if (seenEventIds.has(eventId)) {
+      throw new Error(`Duplicate outbox event_id found: ${eventId}`);
+    }
+    seenEventIds.add(eventId);
+
     if (typeof e.event_type !== "string" || !validTypes.includes(e.event_type as OutboxEventType)) {
       throw new Error(`Unknown or invalid event_type: ${e.event_type}`);
     }
@@ -239,13 +453,17 @@ export function sanitizeOutbox(raw: unknown): OutboxEvent[] {
       status = "pending";
     }
 
-    const payload = e.payload && typeof e.payload === "object" && !Array.isArray(e.payload) ? e.payload : null;
-    if (!payload) {
-      throw new Error("Outbox event payload is invalid or missing object");
+    const payload = sanitizeOutboxPayload(e.event_type as OutboxEventType, e.payload);
+
+    const allowedOutboxKeys = new Set(["event_id", "event_type", "created_at", "payload", "status"]);
+    for (const ok of Object.keys(e)) {
+      if (!allowedOutboxKeys.has(ok)) {
+        throw new Error(`Unexpected key in outbox event: ${ok}`);
+      }
     }
 
     sanitized.push({
-      event_id: e.event_id.trim(),
+      event_id: eventId,
       event_type: e.event_type as OutboxEventType,
       created_at: e.created_at,
       payload,
@@ -307,52 +525,40 @@ export function createPersistenceSession(
 }
 
 /**
- * Loads local state and session with strict version 3 and corruption safeguards.
- * If sanitization fails, preserves raw content and returns error status with blocked session.
+ * Loads local state and session with strict version 3 and strict sanitization.
+ * If any validation fails, preserves raw content and returns error status with blocked session.
  */
 export function loadLocalStateWithSession(): LocalStateLoadResult {
   let raw: string | null = null;
+  const fallbackState: VersikState = {
+    profile: { ...DEFAULT_PROFILE },
+    verses: [...DEFAULT_VERSES],
+    outbox: [],
+    version: CURRENT_VERSION,
+  };
+
   try {
     raw = localStorage.getItem(STORAGE_KEY);
     if (raw === null) {
-      const state: VersikState = {
-        profile: { ...DEFAULT_PROFILE },
-        verses: [...DEFAULT_VERSES],
-        outbox: [],
-        version: CURRENT_VERSION,
-      };
       const session = createPersistenceSession(null, "ready");
-      return { state, session, status: "ready" };
+      return { state: fallbackState, session, status: "ready" };
     }
 
     let parsed: any;
     try {
       parsed = JSON.parse(raw);
     } catch {
-      const fallbackState: VersikState = {
-        profile: { ...DEFAULT_PROFILE },
-        verses: [...DEFAULT_VERSES],
-        outbox: [],
-        version: CURRENT_VERSION,
-      };
       const session = createPersistenceSession(raw, "error");
       session.block();
       return { state: fallbackState, session, status: "error" };
     }
 
     if (!parsed || typeof parsed !== "object" || parsed.version !== CURRENT_VERSION) {
-      const fallbackState: VersikState = {
-        profile: { ...DEFAULT_PROFILE },
-        verses: [...DEFAULT_VERSES],
-        outbox: [],
-        version: CURRENT_VERSION,
-      };
       const session = createPersistenceSession(raw, "error");
       session.block();
       return { state: fallbackState, session, status: "error" };
     }
 
-    // Try sanitizing structured parts
     const profile = sanitizeProfile(parsed.profile);
     const verses = sanitizeVerses(parsed.verses);
     const outbox = sanitizeOutbox(parsed.outbox);
@@ -367,12 +573,6 @@ export function loadLocalStateWithSession(): LocalStateLoadResult {
     const session = createPersistenceSession(raw, "ready");
     return { state, session, status: "ready" };
   } catch {
-    const fallbackState: VersikState = {
-      profile: { ...DEFAULT_PROFILE },
-      verses: [...DEFAULT_VERSES],
-      outbox: [],
-      version: CURRENT_VERSION,
-    };
     const session = createPersistenceSession(raw, "error");
     session.block();
     return { state: fallbackState, session, status: "error" };
@@ -462,29 +662,173 @@ export function saveLocalStateSafe(
 }
 
 /**
- * Initial Sync Intent support with `versik_initial_sync_v1` key, Web Lock protection,
- * and crypto.getRandomValues().
+ * Strict validation for InitialSyncSnapshot
+ */
+function sanitizeInitialSnapshot(raw: unknown): InitialSyncSnapshot {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Invalid snapshot format");
+  }
+  const s = raw as any;
+  const profile = sanitizeProfile(s.profile);
+  const verses = sanitizeVerses(s.verses);
+  
+  if (!Array.isArray(s.batches)) {
+    throw new Error("Invalid snapshot batches format");
+  }
+  const batches = sanitizeInitialBatches(s.batches);
+
+  if (!isValidIsoDateStr(s.preparedAt)) {
+    throw new Error("Invalid snapshot preparedAt");
+  }
+
+  return {
+    profile,
+    verses,
+    batches,
+    preparedAt: s.preparedAt,
+  };
+}
+
+/**
+ * Strict validation for InitialSyncBatch array
+ */
+function sanitizeInitialBatches(raw: unknown): InitialSyncBatch[] {
+  if (!Array.isArray(raw)) {
+    throw new Error("Invalid batches format");
+  }
+  const sanitized: InitialSyncBatch[] = [];
+  const seenBatchIds = new Set<string>();
+
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error("Invalid batch item format");
+    }
+    const b = item as any;
+    if (typeof b.batchId !== "string" || !b.batchId.trim()) {
+      throw new Error("Batch missing batchId");
+    }
+    const batchId = b.batchId.trim();
+    if (seenBatchIds.has(batchId)) {
+      throw new Error(`Duplicate batchId: ${batchId}`);
+    }
+    seenBatchIds.add(batchId);
+
+    if (!Array.isArray(b.verseIds)) {
+      throw new Error("Batch verseIds must be an array");
+    }
+    const verseIds: string[] = [];
+    for (const vid of b.verseIds) {
+      if (typeof vid !== "string" || !vid.trim()) {
+        throw new Error("Invalid verseId in batch");
+      }
+      verseIds.push(vid.trim());
+    }
+
+    sanitized.push({
+      batchId,
+      verseIds,
+    });
+  }
+
+  return sanitized;
+}
+
+/**
+ * Strict Initial Sync Intent loading.
+ * Distinguishes missing intent from corrupted intent. Returns null on corruption and never overwrites.
  */
 export function loadInitialSyncIntent(): InitialSyncIntent | null {
+  let raw: string | null = null;
   try {
-    const raw = localStorage.getItem(INTENT_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || typeof parsed.secret !== "string") {
+    raw = localStorage.getItem(INTENT_STORAGE_KEY);
+    if (raw === null) return null;
+
+    let parsed: any;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
       return null;
     }
-    return parsed as InitialSyncIntent;
+
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+
+    if (typeof parsed.secret !== "string" || !HEX_64_REGEX.test(parsed.secret)) {
+      return null;
+    }
+
+    if (parsed.userId !== null && (typeof parsed.userId !== "string" || !UUID_REGEX.test(parsed.userId))) {
+      return null;
+    }
+
+    if (!isValidIsoDateStr(parsed.createdAt)) {
+      return null;
+    }
+
+    const validStatuses: InitialSyncStatus[] = ["pending", "in_progress", "completed"];
+    if (typeof parsed.status !== "string" || !validStatuses.includes(parsed.status)) {
+      return null;
+    }
+
+    if (parsed.expectedBatchCount !== null) {
+      if (!isNonNegativeNumber(parsed.expectedBatchCount) || !Number.isInteger(parsed.expectedBatchCount) || parsed.expectedBatchCount > 1000) {
+        return null;
+      }
+    }
+
+    let batches: InitialSyncBatch[] = [];
+    try {
+      batches = sanitizeInitialBatches(parsed.batches);
+    } catch {
+      return null;
+    }
+
+    let snapshot: InitialSyncSnapshot | null = null;
+    if (parsed.snapshot !== null && parsed.snapshot !== undefined) {
+      try {
+        snapshot = sanitizeInitialSnapshot(parsed.snapshot);
+      } catch {
+        return null;
+      }
+    }
+
+    const allowedIntentKeys = new Set(["secret", "userId", "createdAt", "expectedBatchCount", "batches", "status", "snapshot"]);
+    for (const ik of Object.keys(parsed)) {
+      if (!allowedIntentKeys.has(ik)) {
+        return null;
+      }
+    }
+
+    return {
+      secret: parsed.secret,
+      userId: parsed.userId,
+      createdAt: parsed.createdAt,
+      expectedBatchCount: parsed.expectedBatchCount,
+      batches,
+      status: parsed.status,
+      snapshot,
+    };
   } catch {
     return null;
   }
 }
 
+/**
+ * Strict creation of Initial Sync Intent with Web Lock protection and crypto.getRandomValues().
+ */
 export async function createInitialSyncIntent(): Promise<InitialSyncIntent | null> {
   const performCreation = async (): Promise<InitialSyncIntent | null> => {
     try {
-      const existing = loadInitialSyncIntent();
-      if (existing && existing.secret) {
-        return existing;
+      const raw = localStorage.getItem(INTENT_STORAGE_KEY);
+      if (raw !== null) {
+        const existing = loadInitialSyncIntent();
+        if (existing !== null) {
+          return existing;
+        }
+        // If raw exists but loadInitialSyncIntent returned null, it is corrupted.
+        // Rule: If corrupted, do NOT create new intent or overwrite original, return null.
+        return null;
       }
 
       if (typeof window === "undefined" || !window.crypto || typeof window.crypto.getRandomValues !== "function") {
@@ -512,20 +856,20 @@ export async function createInitialSyncIntent(): Promise<InitialSyncIntent | nul
     }
   };
 
-  if (typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function") {
-    try {
-      return await navigator.locks.request(
-        "versik_intent_lock",
-        { mode: "exclusive" },
-        async () => {
-          return await performCreation();
-        }
-      );
-    } catch {
-      return await performCreation();
-    }
-  } else {
-    return await performCreation();
+  if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
+    return null;
+  }
+
+  try {
+    return await navigator.locks.request(
+      "versik_intent_lock",
+      { mode: "exclusive" },
+      async () => {
+        return await performCreation();
+      }
+    );
+  } catch {
+    return null;
   }
 }
 
