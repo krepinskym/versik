@@ -213,10 +213,10 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [state, isInitialized]);
 
   // Helper to append outbox event with single generated event_id
-  const createOutboxEvent = (type: OutboxEventType, payload: Record<string, any>): OutboxEvent => ({
+  const createOutboxEvent = (type: OutboxEventType, payload: Record<string, any>, createdAtIso?: string): OutboxEvent => ({
     event_id: generateEventId(),
     event_type: type,
-    created_at: new Date().toISOString(),
+    created_at: createdAtIso || new Date().toISOString(),
     payload,
     status: "pending",
   });
@@ -372,7 +372,8 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     profile: UserProfile,
     isCorrect: boolean,
     calculatedXp: number,
-    gameMode?: keyof GameModeStats
+    gameMode?: keyof GameModeStats,
+    timestampIso?: string
   ): UserProfile => {
     const { newStreak, newMaxStreak, todayStr } = calculateUpdatedStreak(
       profile.streak,
@@ -413,7 +414,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       lastActiveDate: todayStr,
       dailyActivity: newDailyActivity,
       gameModeStats: newGameModeStats,
-      updatedAt: new Date().toISOString(),
+      updatedAt: timestampIso || new Date().toISOString(),
     };
   };
 
@@ -424,159 +425,173 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       customXp?: number,
       gameMode?: keyof GameModeStats
     ) => {
-      if (saveDisabledRef.current) {
+      if (saveDisabledRef.current || !stateRef.current) {
         return { heartsDecreased: false, xpEarned: 0, newMasteryLevel: 1 };
       }
+
       const nowIso = new Date().toISOString();
       const calculatedXp = isCorrect ? (customXp !== undefined ? customXp : 10) : 0;
       const activeGameMode = gameMode || "order";
+      const currentState = stateRef.current;
 
       let evaluatedHeartsDecreased = false;
       let evaluatedMastery = 1;
 
-      updateState((prev) => {
-        let newHearts = prev.profile.hearts;
-        if (!isCorrect) {
-          if (newHearts > 0) {
-            newHearts -= 1;
-            evaluatedHeartsDecreased = true;
+      let newHearts = currentState.profile.hearts;
+      if (!isCorrect) {
+        if (newHearts > 0) {
+          newHearts -= 1;
+          evaluatedHeartsDecreased = true;
+        }
+      }
+
+      const newXp = currentState.profile.xp + calculatedXp;
+
+      const updatedVerses = currentState.verses.map((verse) => {
+        if (verse.id !== verseId) return verse;
+
+        const newCorrect = verse.correctCount + (isCorrect ? 1 : 0);
+        const newMistakes = verse.mistakesCount + (isCorrect ? 0 : 1);
+
+        let mastery = verse.masteryLevel;
+        if (isCorrect) {
+          if (newCorrect >= 10) mastery = 5;
+          else if (newCorrect >= 7) mastery = Math.max(mastery, 4);
+          else if (newCorrect >= 4) mastery = Math.max(mastery, 3);
+          else if (newCorrect >= 2) mastery = Math.max(mastery, 2);
+          else mastery = Math.max(mastery, 1);
+        } else {
+          if (newMistakes > newCorrect * 2 && mastery > 1) {
+            mastery = Math.max(1, mastery - 1);
           }
         }
-
-        const newXp = prev.profile.xp + calculatedXp;
-
-        const updatedVerses = prev.verses.map((verse) => {
-          if (verse.id !== verseId) return verse;
-
-          const newCorrect = verse.correctCount + (isCorrect ? 1 : 0);
-          const newMistakes = verse.mistakesCount + (isCorrect ? 0 : 1);
-
-          let mastery = verse.masteryLevel;
-          if (isCorrect) {
-            if (newCorrect >= 10) mastery = 5;
-            else if (newCorrect >= 7) mastery = Math.max(mastery, 4);
-            else if (newCorrect >= 4) mastery = Math.max(mastery, 3);
-            else if (newCorrect >= 2) mastery = Math.max(mastery, 2);
-            else mastery = Math.max(mastery, 1);
-          } else {
-            if (newMistakes > newCorrect * 2 && mastery > 1) {
-              mastery = Math.max(1, mastery - 1);
-            }
-          }
-          evaluatedMastery = mastery;
-
-          return {
-            ...verse,
-            masteryLevel: mastery,
-            correctCount: newCorrect,
-            mistakesCount: newMistakes,
-            lastPracticedAt: nowIso,
-          };
-        });
-
-        const updatedProfileRaw = {
-          ...prev.profile,
-          hearts: newHearts,
-          xp: newXp,
-        };
-
-        const updatedProfile = updateProfileActivityAndStats(
-          updatedProfileRaw,
-          isCorrect,
-          calculatedXp,
-          gameMode
-        );
-
-        const event = createOutboxEvent("PRACTICE_RECORDED", {
-          verseId,
-          isCorrect,
-          xpEarned: calculatedXp,
-          gameMode: activeGameMode,
-          masteryLevel: evaluatedMastery,
-        });
+        evaluatedMastery = mastery;
 
         return {
-          ...prev,
-          profile: updatedProfile,
-          verses: updatedVerses,
-          outbox: [...prev.outbox, event],
+          ...verse,
+          masteryLevel: mastery,
+          correctCount: newCorrect,
+          mistakesCount: newMistakes,
+          lastPracticedAt: nowIso,
         };
       });
 
-      return { heartsDecreased: evaluatedHeartsDecreased, xpEarned: calculatedXp, newMasteryLevel: evaluatedMastery };
+      const updatedProfileRaw = {
+        ...currentState.profile,
+        hearts: newHearts,
+        xp: newXp,
+      };
+
+      const updatedProfile = updateProfileActivityAndStats(
+        updatedProfileRaw,
+        isCorrect,
+        calculatedXp,
+        gameMode,
+        nowIso
+      );
+
+      const event = createOutboxEvent("PRACTICE_RECORDED", {
+        verseId,
+        isCorrect,
+        xpEarned: calculatedXp,
+        gameMode: activeGameMode,
+        masteryLevel: evaluatedMastery,
+      }, nowIso);
+
+      const nextState: VersikState = {
+        ...currentState,
+        profile: updatedProfile,
+        verses: updatedVerses,
+        outbox: [...currentState.outbox, event],
+      };
+
+      updateState(() => nextState);
+
+      return {
+        heartsDecreased: evaluatedHeartsDecreased,
+        xpEarned: calculatedXp,
+        newMasteryLevel: evaluatedMastery,
+      };
     },
     [updateState]
   );
 
   const recordVanishingAssessment = useCallback(
     (verseId: string, score: number, xpEarned: number) => {
-      if (saveDisabledRef.current) {
+      if (saveDisabledRef.current || !stateRef.current) {
         return { xpEarned: 0, newMasteryLevel: 1 };
       }
+
       const nowIso = new Date().toISOString();
       const isCorrect = score > 1;
+      const currentState = stateRef.current;
+
       let evaluatedMastery = 1;
 
-      updateState((prev) => {
-        const newXp = prev.profile.xp + xpEarned;
+      const newXp = currentState.profile.xp + xpEarned;
 
-        const updatedVerses = prev.verses.map((verse) => {
-          if (verse.id !== verseId) return verse;
+      const updatedVerses = currentState.verses.map((verse) => {
+        if (verse.id !== verseId) return verse;
 
-          const newCorrect = verse.correctCount + (isCorrect ? 1 : 0);
-          const newMistakes = verse.mistakesCount + (isCorrect ? 0 : 1);
+        const newCorrect = verse.correctCount + (isCorrect ? 1 : 0);
+        const newMistakes = verse.mistakesCount + (isCorrect ? 0 : 1);
 
-          let mastery = verse.masteryLevel;
-          if (isCorrect) {
-            if (newCorrect >= 10) mastery = 5;
-            else if (newCorrect >= 7) mastery = Math.max(mastery, 4);
-            else if (newCorrect >= 4) mastery = Math.max(mastery, 3);
-            else if (newCorrect >= 2) mastery = Math.max(mastery, 2);
-            else mastery = Math.max(mastery, 1);
-          } else {
-            if (newMistakes > newCorrect * 2 && mastery > 1) {
-              mastery = Math.max(1, mastery - 1);
-            }
+        let mastery = verse.masteryLevel;
+        if (isCorrect) {
+          if (newCorrect >= 10) mastery = 5;
+          else if (newCorrect >= 7) mastery = Math.max(mastery, 4);
+          else if (newCorrect >= 4) mastery = Math.max(mastery, 3);
+          else if (newCorrect >= 2) mastery = Math.max(mastery, 2);
+          else mastery = Math.max(mastery, 1);
+        } else {
+          if (newMistakes > newCorrect * 2 && mastery > 1) {
+            mastery = Math.max(1, mastery - 1);
           }
-          evaluatedMastery = mastery;
-
-          return {
-            ...verse,
-            masteryLevel: mastery,
-            correctCount: newCorrect,
-            mistakesCount: newMistakes,
-            lastPracticedAt: nowIso,
-          };
-        });
-
-        const updatedProfileRaw = {
-          ...prev.profile,
-          xp: newXp,
-        };
-
-        const updatedProfile = updateProfileActivityAndStats(
-          updatedProfileRaw,
-          isCorrect,
-          xpEarned,
-          "vanishing"
-        );
-
-        const event = createOutboxEvent("VANISHING_RECORDED", {
-          verseId,
-          score,
-          xpEarned,
-          masteryLevel: evaluatedMastery,
-        });
+        }
+        evaluatedMastery = mastery;
 
         return {
-          ...prev,
-          profile: updatedProfile,
-          verses: updatedVerses,
-          outbox: [...prev.outbox, event],
+          ...verse,
+          masteryLevel: mastery,
+          correctCount: newCorrect,
+          mistakesCount: newMistakes,
+          lastPracticedAt: nowIso,
         };
       });
 
-      return { xpEarned, newMasteryLevel: evaluatedMastery };
+      const updatedProfileRaw = {
+        ...currentState.profile,
+        xp: newXp,
+      };
+
+      const updatedProfile = updateProfileActivityAndStats(
+        updatedProfileRaw,
+        isCorrect,
+        xpEarned,
+        "vanishing",
+        nowIso
+      );
+
+      const event = createOutboxEvent("VANISHING_RECORDED", {
+        verseId,
+        score,
+        xpEarned,
+        masteryLevel: evaluatedMastery,
+      }, nowIso);
+
+      const nextState: VersikState = {
+        ...currentState,
+        profile: updatedProfile,
+        verses: updatedVerses,
+        outbox: [...currentState.outbox, event],
+      };
+
+      updateState(() => nextState);
+
+      return {
+        xpEarned,
+        newMasteryLevel: evaluatedMastery,
+      };
     },
     [updateState]
   );
