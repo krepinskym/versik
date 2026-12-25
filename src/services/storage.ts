@@ -54,8 +54,9 @@ export interface InitialSyncIntent {
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[4][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HEX_64_REGEX = /^[0-9a-f]{64}$/;
-// Strict ISO 8601 datetime with time component and timezone (e.g. YYYY-MM-DDTHH:mm:ss.sssZ or with offset)
-const ISO_DATETIME_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/;
+
+// Strict ISO 8601 regex: YYYY-MM-DDThh:mm:ss(.sss)?(Z|[+-]\d{2}:?\d{2})
+const STRICT_ISO_REGEX = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})$/;
 
 function isValidDateStr(val: unknown): boolean {
   if (typeof val !== "string" || !DATE_REGEX.test(val)) return false;
@@ -68,9 +69,46 @@ function isValidDateStr(val: unknown): boolean {
 }
 
 function isValidIsoDateStr(val: unknown): boolean {
-  if (typeof val !== "string" || !ISO_DATETIME_REGEX.test(val)) return false;
-  const d = new Date(val);
-  return !isNaN(d.getTime());
+  if (typeof val !== "string") return false;
+  const match = val.match(STRICT_ISO_REGEX);
+  if (!match) return false;
+
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  const day = parseInt(match[3], 10);
+  const hour = parseInt(match[4], 10);
+  const minute = parseInt(match[5], 10);
+  const second = parseInt(match[6], 10);
+  const tz = match[8];
+
+  // Validate calendar date
+  const d = new Date(year, month - 1, day);
+  if (
+    d.getFullYear() !== year ||
+    d.getMonth() !== month - 1 ||
+    d.getDate() !== day
+  ) {
+    return false;
+  }
+
+  // Validate time ranges
+  if (hour < 0 || hour > 23) return false;
+  if (minute < 0 || minute > 59) return false;
+  if (second < 0 || second > 59) return false;
+
+  // Validate timezone offset format if not Z
+  if (tz !== "Z") {
+    const tzClean = tz.includes(":") ? tz : tz.slice(0, 3) + ":" + tz.slice(3);
+    const tzMatch = tzClean.match(/^([+-])(\d{2}):(\d{2})$/);
+    if (!tzMatch) return false;
+    const tzHours = parseInt(tzMatch[2], 10);
+    const tzMinutes = parseInt(tzMatch[3], 10);
+    if (tzHours > 23 || tzMinutes > 59) return false;
+  }
+
+  // Final verification that Date can parse it without overflow/normalization
+  const parsed = new Date(val);
+  return !isNaN(parsed.getTime());
 }
 
 function isNonNegativeNumber(val: unknown): boolean {
@@ -665,7 +703,11 @@ export function saveLocalStateSafe(
 }
 
 /**
- * Strict validation for InitialSyncBatch array
+ * Strict validation for InitialSyncBatch array:
+ * - raw must be an array (empty [] is allowed)
+ * - each batch must contain at least 1 and at most 100 verseIds
+ * - batchId must be valid UUID and unique
+ * - verseIds must be non-empty strings, unique within batch and globally across all batches
  */
 function sanitizeInitialBatches(raw: unknown): InitialSyncBatch[] {
   if (!Array.isArray(raw)) {
@@ -673,6 +715,7 @@ function sanitizeInitialBatches(raw: unknown): InitialSyncBatch[] {
   }
   const sanitized: InitialSyncBatch[] = [];
   const seenBatchIds = new Set<string>();
+  const globalSeenVerseIds = new Set<string>();
 
   for (const item of raw) {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
@@ -691,8 +734,8 @@ function sanitizeInitialBatches(raw: unknown): InitialSyncBatch[] {
     if (!Array.isArray(b.verseIds)) {
       throw new Error("Batch verseIds must be an array");
     }
-    if (b.verseIds.length > 100) {
-      throw new Error("Batch verseIds exceeds maximum allowed limit of 100");
+    if (b.verseIds.length < 1 || b.verseIds.length > 100) {
+      throw new Error("Batch verseIds must contain between 1 and 100 items");
     }
 
     const verseIds: string[] = [];
@@ -705,7 +748,11 @@ function sanitizeInitialBatches(raw: unknown): InitialSyncBatch[] {
       if (seenVerseIdsInBatch.has(trimmedVid)) {
         throw new Error(`Duplicate verseId within same batch: ${trimmedVid}`);
       }
+      if (globalSeenVerseIds.has(trimmedVid)) {
+        throw new Error(`Duplicate verseId across multiple batches: ${trimmedVid}`);
+      }
       seenVerseIdsInBatch.add(trimmedVid);
+      globalSeenVerseIds.add(trimmedVid);
       verseIds.push(trimmedVid);
     }
 
@@ -738,10 +785,6 @@ function sanitizeInitialSnapshot(raw: unknown): InitialSyncSnapshot {
     throw new Error("Invalid snapshot preparedAt ISO datetime");
   }
 
-  // Verify verse and batch 1-to-1 mapping:
-  // 1. Every verse ID from snapshot verses must be contained in exactly one batch.
-  // 2. No batch may reference a verse that does not exist in snapshot verses.
-  // 3. No verse in snapshot verses may be omitted.
   const verseMap = new Map<string, Verse>();
   for (const v of verses) {
     verseMap.set(v.id, v);
@@ -847,7 +890,6 @@ export function loadInitialSyncIntent(): InitialSyncIntent | null {
     if (parsed.snapshot !== null && parsed.snapshot !== undefined) {
       try {
         snapshot = sanitizeInitialSnapshot(parsed.snapshot);
-        // Verify snapshot batches match intent batches exactly (same batchId, same verseIds, same order)
         if (!areBatchesEqual(snapshot.batches, batches)) {
           return null;
         }
@@ -975,7 +1017,7 @@ export function calculateUpdatedStreak(
 
 /**
  * Helper to generate a unique UUID v4 for outbox event_id
- */
+*/
 export function generateEventId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
