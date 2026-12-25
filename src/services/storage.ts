@@ -54,6 +54,8 @@ export interface InitialSyncIntent {
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[4][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HEX_64_REGEX = /^[0-9a-f]{64}$/;
+// Strict ISO 8601 datetime with time component and timezone (e.g. YYYY-MM-DDTHH:mm:ss.sssZ or with offset)
+const ISO_DATETIME_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/;
 
 function isValidDateStr(val: unknown): boolean {
   if (typeof val !== "string" || !DATE_REGEX.test(val)) return false;
@@ -66,7 +68,7 @@ function isValidDateStr(val: unknown): boolean {
 }
 
 function isValidIsoDateStr(val: unknown): boolean {
-  if (typeof val !== "string") return false;
+  if (typeof val !== "string" || !ISO_DATETIME_REGEX.test(val)) return false;
   const d = new Date(val);
   return !isNaN(d.getTime());
 }
@@ -123,7 +125,6 @@ function sanitizeVerseItem(item: unknown): Verse {
     throw new Error("Verse has invalid createdAt");
   }
 
-  // Check unexpected keys in verse
   const allowedKeys = new Set(["id", "reference", "text", "translation", "category", "masteryLevel", "correctCount", "mistakesCount", "lastPracticedAt", "createdAt"]);
   for (const key of Object.keys(v)) {
     if (!allowedKeys.has(key)) {
@@ -204,7 +205,6 @@ export function sanitizeProfile(raw: unknown): UserProfile {
     throw new Error("Profile has invalid updatedAt");
   }
 
-  // Validate dailyActivity
   if (!p.dailyActivity || typeof p.dailyActivity !== "object" || Array.isArray(p.dailyActivity)) {
     throw new Error("Profile dailyActivity is missing or invalid");
   }
@@ -250,7 +250,6 @@ export function sanitizeProfile(raw: unknown): UserProfile {
     };
   }
 
-  // Validate gameModeStats
   if (!p.gameModeStats || typeof p.gameModeStats !== "object" || Array.isArray(p.gameModeStats)) {
     throw new Error("Profile gameModeStats is missing or invalid");
   }
@@ -310,6 +309,7 @@ function sanitizeOutboxPayload(eventType: OutboxEventType, payload: unknown): Re
     case "STREAK_TOUCHED": {
       if (!isNonNegativeNumber(p.streak) || !Number.isInteger(p.streak)) throw new Error("STREAK_TOUCHED invalid streak");
       if (!isNonNegativeNumber(p.maxStreak) || !Number.isInteger(p.maxStreak)) throw new Error("STREAK_TOUCHED invalid maxStreak");
+      if (p.maxStreak < p.streak) throw new Error("STREAK_TOUCHED maxStreak cannot be less than streak");
       if (!isValidDateStr(p.lastActiveDate)) throw new Error("STREAK_TOUCHED invalid lastActiveDate");
       if (Object.keys(p).length !== 3) throw new Error("STREAK_TOUCHED unexpected payload keys");
       return { streak: p.streak, maxStreak: p.maxStreak, lastActiveDate: p.lastActiveDate };
@@ -320,14 +320,17 @@ function sanitizeOutboxPayload(eventType: OutboxEventType, payload: unknown): Re
       return { verse };
     }
     case "VERSE_UPDATED": {
-      if (typeof p.id !== "string" || !p.id.trim()) throw new Error("VERSE_UPDATED invalid id");
+      if (typeof p.id !== "string" || !UUID_REGEX.test(p.id)) throw new Error("VERSE_UPDATED invalid id");
       if (!p.updates || typeof p.updates !== "object" || Array.isArray(p.updates)) throw new Error("VERSE_UPDATED invalid updates");
       
-      const allowedUpdateKeys = new Set(["id", "reference", "text", "translation", "category", "masteryLevel", "correctCount", "mistakesCount", "lastPracticedAt", "createdAt"]);
+      const updateKeys = Object.keys(p.updates);
+      if (updateKeys.length === 0) throw new Error("VERSE_UPDATED updates cannot be empty");
+      if ("id" in p.updates) throw new Error("VERSE_UPDATED cannot change verse id");
+
+      const allowedUpdateKeys = new Set(["reference", "text", "translation", "category", "masteryLevel", "correctCount", "mistakesCount", "lastPracticedAt", "createdAt"]);
       const updates: Partial<Verse> = {};
       for (const [uk, uv] of Object.entries(p.updates)) {
         if (!allowedUpdateKeys.has(uk)) throw new Error(`VERSE_UPDATED unexpected update key: ${uk}`);
-        if (uk === "id" && (typeof uv !== "string" || !uv.trim())) throw new Error("VERSE_UPDATED invalid update id");
         if ((uk === "reference" || uk === "text" || uk === "translation" || uk === "category") && (typeof uv !== "string" || !uv.trim())) throw new Error(`VERSE_UPDATED invalid update ${uk}`);
         if (uk === "masteryLevel" && !isMasteryLevel(uv)) throw new Error("VERSE_UPDATED invalid update masteryLevel");
         if ((uk === "correctCount" || uk === "mistakesCount") && (!isNonNegativeNumber(uv) || !Number.isInteger(uv))) throw new Error(`VERSE_UPDATED invalid update ${uk}`);
@@ -337,12 +340,12 @@ function sanitizeOutboxPayload(eventType: OutboxEventType, payload: unknown): Re
       }
 
       if (Object.keys(p).length !== 2) throw new Error("VERSE_UPDATED unexpected payload keys");
-      return { id: p.id.trim(), updates };
+      return { id: p.id, updates };
     }
     case "VERSE_DELETED": {
-      if (typeof p.id !== "string" || !p.id.trim()) throw new Error("VERSE_DELETED invalid id");
+      if (typeof p.id !== "string" || !UUID_REGEX.test(p.id)) throw new Error("VERSE_DELETED invalid id");
       if (Object.keys(p).length !== 1) throw new Error("VERSE_DELETED unexpected payload keys");
-      return { id: p.id.trim() };
+      return { id: p.id };
     }
     case "HEART_USED": {
       if (!isNonNegativeNumber(p.hearts) || !Number.isInteger(p.hearts)) throw new Error("HEART_USED invalid hearts");
@@ -361,7 +364,7 @@ function sanitizeOutboxPayload(eventType: OutboxEventType, payload: unknown): Re
       return { amount: p.amount, totalXp: p.totalXp };
     }
     case "PRACTICE_RECORDED": {
-      if (typeof p.verseId !== "string" || !p.verseId.trim()) throw new Error("PRACTICE_RECORDED invalid verseId");
+      if (typeof p.verseId !== "string" || !UUID_REGEX.test(p.verseId)) throw new Error("PRACTICE_RECORDED invalid verseId");
       if (typeof p.isCorrect !== "boolean") throw new Error("PRACTICE_RECORDED invalid isCorrect");
       if (!isNonNegativeNumber(p.xpEarned) || !Number.isInteger(p.xpEarned)) throw new Error("PRACTICE_RECORDED invalid xpEarned");
       const validGameModes = ["order", "blanks", "quiz", "vanishing"];
@@ -369,7 +372,7 @@ function sanitizeOutboxPayload(eventType: OutboxEventType, payload: unknown): Re
       if (!isMasteryLevel(p.masteryLevel)) throw new Error("PRACTICE_RECORDED invalid masteryLevel");
       if (Object.keys(p).length !== 5) throw new Error("PRACTICE_RECORDED unexpected payload keys");
       return {
-        verseId: p.verseId.trim(),
+        verseId: p.verseId,
         isCorrect: p.isCorrect,
         xpEarned: p.xpEarned,
         gameMode: p.gameMode,
@@ -377,13 +380,13 @@ function sanitizeOutboxPayload(eventType: OutboxEventType, payload: unknown): Re
       };
     }
     case "VANISHING_RECORDED": {
-      if (typeof p.verseId !== "string" || !p.verseId.trim()) throw new Error("VANISHING_RECORDED invalid verseId");
+      if (typeof p.verseId !== "string" || !UUID_REGEX.test(p.verseId)) throw new Error("VANISHING_RECORDED invalid verseId");
       if (!isNonNegativeNumber(p.score)) throw new Error("VANISHING_RECORDED invalid score");
       if (!isNonNegativeNumber(p.xpEarned) || !Number.isInteger(p.xpEarned)) throw new Error("VANISHING_RECORDED invalid xpEarned");
       if (!isMasteryLevel(p.masteryLevel)) throw new Error("VANISHING_RECORDED invalid masteryLevel");
       if (Object.keys(p).length !== 4) throw new Error("VANISHING_RECORDED unexpected payload keys");
       return {
-        verseId: p.verseId.trim(),
+        verseId: p.verseId,
         score: p.score,
         xpEarned: p.xpEarned,
         masteryLevel: p.masteryLevel,
@@ -429,10 +432,10 @@ export function sanitizeOutbox(raw: unknown): OutboxEvent[] {
     }
     const e = item as any;
 
-    if (typeof e.event_id !== "string" || !e.event_id.trim()) {
-      throw new Error("Outbox event missing or invalid event_id");
+    if (typeof e.event_id !== "string" || !UUID_REGEX.test(e.event_id)) {
+      throw new Error("Outbox event missing or invalid event_id UUID");
     }
-    const eventId = e.event_id.trim();
+    const eventId = e.event_id;
     if (seenEventIds.has(eventId)) {
       throw new Error(`Duplicate outbox event_id found: ${eventId}`);
     }
@@ -442,7 +445,7 @@ export function sanitizeOutbox(raw: unknown): OutboxEvent[] {
       throw new Error(`Unknown or invalid event_type: ${e.event_type}`);
     }
     if (!isValidIsoDateStr(e.created_at)) {
-      throw new Error("Outbox event has invalid created_at");
+      throw new Error("Outbox event has invalid created_at ISO datetime");
     }
     if (!validStatuses.includes(e.status)) {
       throw new Error(`Unknown outbox status: ${e.status}`);
@@ -662,52 +665,24 @@ export function saveLocalStateSafe(
 }
 
 /**
- * Strict validation for InitialSyncSnapshot
- */
-function sanitizeInitialSnapshot(raw: unknown): InitialSyncSnapshot {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error("Invalid snapshot format");
-  }
-  const s = raw as any;
-  const profile = sanitizeProfile(s.profile);
-  const verses = sanitizeVerses(s.verses);
-  
-  if (!Array.isArray(s.batches)) {
-    throw new Error("Invalid snapshot batches format");
-  }
-  const batches = sanitizeInitialBatches(s.batches);
-
-  if (!isValidIsoDateStr(s.preparedAt)) {
-    throw new Error("Invalid snapshot preparedAt");
-  }
-
-  return {
-    profile,
-    verses,
-    batches,
-    preparedAt: s.preparedAt,
-  };
-}
-
-/**
  * Strict validation for InitialSyncBatch array
  */
 function sanitizeInitialBatches(raw: unknown): InitialSyncBatch[] {
   if (!Array.isArray(raw)) {
-    throw new Error("Invalid batches format");
+    throw new Error("Invalid batches format: expected array");
   }
   const sanitized: InitialSyncBatch[] = [];
   const seenBatchIds = new Set<string>();
 
   for (const item of raw) {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
-      throw new Error("Invalid batch item format");
+      throw new Error("Invalid batch item: not an object");
     }
     const b = item as any;
-    if (typeof b.batchId !== "string" || !b.batchId.trim()) {
-      throw new Error("Batch missing batchId");
+    if (typeof b.batchId !== "string" || !UUID_REGEX.test(b.batchId)) {
+      throw new Error("Batch missing or invalid batchId UUID");
     }
-    const batchId = b.batchId.trim();
+    const batchId = b.batchId;
     if (seenBatchIds.has(batchId)) {
       throw new Error(`Duplicate batchId: ${batchId}`);
     }
@@ -716,12 +691,22 @@ function sanitizeInitialBatches(raw: unknown): InitialSyncBatch[] {
     if (!Array.isArray(b.verseIds)) {
       throw new Error("Batch verseIds must be an array");
     }
+    if (b.verseIds.length > 100) {
+      throw new Error("Batch verseIds exceeds maximum allowed limit of 100");
+    }
+
     const verseIds: string[] = [];
+    const seenVerseIdsInBatch = new Set<string>();
     for (const vid of b.verseIds) {
       if (typeof vid !== "string" || !vid.trim()) {
-        throw new Error("Invalid verseId in batch");
+        throw new Error("Invalid non-empty verseId in batch");
       }
-      verseIds.push(vid.trim());
+      const trimmedVid = vid.trim();
+      if (seenVerseIdsInBatch.has(trimmedVid)) {
+        throw new Error(`Duplicate verseId within same batch: ${trimmedVid}`);
+      }
+      seenVerseIdsInBatch.add(trimmedVid);
+      verseIds.push(trimmedVid);
     }
 
     sanitized.push({
@@ -734,8 +719,78 @@ function sanitizeInitialBatches(raw: unknown): InitialSyncBatch[] {
 }
 
 /**
+ * Strict validation for InitialSyncSnapshot ensuring exact 1-to-1 mapping with batches
+ */
+function sanitizeInitialSnapshot(raw: unknown): InitialSyncSnapshot {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Invalid snapshot format: not an object");
+  }
+  const s = raw as any;
+  const profile = sanitizeProfile(s.profile);
+  const verses = sanitizeVerses(s.verses);
+  
+  if (!Array.isArray(s.batches)) {
+    throw new Error("Invalid snapshot batches format: expected array");
+  }
+  const batches = sanitizeInitialBatches(s.batches);
+
+  if (!isValidIsoDateStr(s.preparedAt)) {
+    throw new Error("Invalid snapshot preparedAt ISO datetime");
+  }
+
+  // Verify verse and batch 1-to-1 mapping:
+  // 1. Every verse ID from snapshot verses must be contained in exactly one batch.
+  // 2. No batch may reference a verse that does not exist in snapshot verses.
+  // 3. No verse in snapshot verses may be omitted.
+  const verseMap = new Map<string, Verse>();
+  for (const v of verses) {
+    verseMap.set(v.id, v);
+  }
+
+  const assignedVerseIds = new Set<string>();
+  for (const batch of batches) {
+    for (const vid of batch.verseIds) {
+      if (!verseMap.has(vid)) {
+        throw new Error(`Batch references non-existent verse ID: ${vid}`);
+      }
+      if (assignedVerseIds.has(vid)) {
+        throw new Error(`Verse ID ${vid} is assigned to more than one batch`);
+      }
+      assignedVerseIds.add(vid);
+    }
+  }
+
+  if (assignedVerseIds.size !== verses.length) {
+    throw new Error("Some verses in snapshot were omitted from batches");
+  }
+
+  return {
+    profile,
+    verses,
+    batches,
+    preparedAt: s.preparedAt,
+  };
+}
+
+/**
+ * Helper to check if two batch arrays are identical in batchId, verseIds, and order
+ */
+function areBatchesEqual(b1: InitialSyncBatch[], b2: InitialSyncBatch[]): boolean {
+  if (b1.length !== b2.length) return false;
+  for (let i = 0; i < b1.length; i++) {
+    if (b1[i].batchId !== b2[i].batchId) return false;
+    if (b1[i].verseIds.length !== b2[i].verseIds.length) return false;
+    for (let j = 0; j < b1[i].verseIds.length; j++) {
+      if (b1[i].verseIds[j] !== b2[i].verseIds[j]) return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Strict Initial Sync Intent loading.
  * Distinguishes missing intent from corrupted intent. Returns null on corruption and never overwrites.
+ * Verifies consistency of expectedBatchCount and snapshot batches matching intent batches.
  */
 export function loadInitialSyncIntent(): InitialSyncIntent | null {
   let raw: string | null = null;
@@ -784,10 +839,18 @@ export function loadInitialSyncIntent(): InitialSyncIntent | null {
       return null;
     }
 
+    if (parsed.expectedBatchCount !== null && parsed.expectedBatchCount !== batches.length) {
+      return null;
+    }
+
     let snapshot: InitialSyncSnapshot | null = null;
     if (parsed.snapshot !== null && parsed.snapshot !== undefined) {
       try {
         snapshot = sanitizeInitialSnapshot(parsed.snapshot);
+        // Verify snapshot batches match intent batches exactly (same batchId, same verseIds, same order)
+        if (!areBatchesEqual(snapshot.batches, batches)) {
+          return null;
+        }
       } catch {
         return null;
       }
@@ -826,8 +889,6 @@ export async function createInitialSyncIntent(): Promise<InitialSyncIntent | nul
         if (existing !== null) {
           return existing;
         }
-        // If raw exists but loadInitialSyncIntent returned null, it is corrupted.
-        // Rule: If corrupted, do NOT create new intent or overwrite original, return null.
         return null;
       }
 
