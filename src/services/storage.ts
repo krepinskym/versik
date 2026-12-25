@@ -81,7 +81,7 @@ function isValidIsoDateStr(val: unknown): boolean {
   const second = parseInt(match[6], 10);
   const tz = match[8];
 
-  // 1. Explicit Gregorian calendar validation (avoiding JS Date 2-digit year / overflow quirks)
+  // 1. Explicit Gregorian calendar validation
   if (month < 1 || month > 12) return false;
 
   const isLeapYear = (year % 4 === 0 && year % 100 !== 0) || (year % 400 === 0);
@@ -115,16 +115,12 @@ function isValidIsoDateStr(val: unknown): boolean {
     const tzHours = parseInt(tzMatch[2], 10);
     const tzMinutes = parseInt(tzMatch[3], 10);
 
-    // Max absolute offset 14:00, and if hour is 14 minutes must be 00
     const totalMinutesOffset = tzHours * 60 + tzMinutes;
     if (totalMinutesOffset > 14 * 60) return false;
-    if (tzHours === 14 && tzMinutes > 0) return false;
     if (tzMinutes > 59) return false;
   }
 
-  // 4. Final verification via Date parse
-  const parsed = new Date(val);
-  return !isNaN(parsed.getTime());
+  return true;
 }
 
 function isNonNegativeNumber(val: unknown): boolean {
