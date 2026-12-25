@@ -1,12 +1,13 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { User } from "@supabase/supabase-js";
 import { supabase, isSupabaseConfigured } from "@/integrations/supabase/client";
-import { Verse, UserProfile, VersikState, DailyActivityItem, GameModeStats } from "@/types/versik";
+import { Verse, UserProfile, VersikState, DailyActivityItem, GameModeStats, OutboxEvent, OutboxEventType } from "@/types/versik";
 import { DEFAULT_PROFILE, DEFAULT_VERSES } from "@/data/defaultVerses";
 import {
   loadLocalStateWithSession,
   saveLocalStateSafe,
   calculateUpdatedStreak,
+  generateEventId,
   PersistenceSession,
 } from "@/services/storage";
 
@@ -60,7 +61,6 @@ export interface VersikContextValue {
 const VersikContext = createContext<VersikContextValue | undefined>(undefined);
 
 export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Initialize state and session once using lazy initializer to handle StrictMode safely
   const [initialData] = useState(() => loadLocalStateWithSession());
   const [state, setState] = useState<VersikState>(initialData.state);
   const sessionRef = useRef<PersistenceSession>(initialData.session);
@@ -71,16 +71,12 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     initialData.status === "error" ? "error" : "local"
   );
   
-  // Auth states
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
 
-  // Track latest save operation sequence ID to discard stale responses
   const saveSequenceRef = useRef(0);
-  // Flag to permanently disable automatic saving if conflict or unrecoverable error occurs
   const saveDisabledRef = useRef(initialData.status === "error");
 
-  // Initialize Supabase auth session & listener
   useEffect(() => {
     let isMounted = true;
 
@@ -115,9 +111,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
         if (event === "SIGNED_IN" && currentUser) {
           await ensureAndLoadProfile(currentUser);
-        } else if (event === "SIGNED_OUT") {
-          // Keep local state intact as per requirement ("Odhlášení nesmí smazat lokální data.")
-          // Preserve current syncStatus if synced/error or reset to local
         }
       }
     });
@@ -128,7 +121,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, []);
 
-  // Ensure profile exists in Supabase table "profiles" or fetch it
   async function ensureAndLoadProfile(authUser: User) {
     try {
       const { data: existingProfile, error: fetchError } = await supabase
@@ -147,7 +139,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         console.error("Error: Cloud profile missing for authenticated user. Automatic creation from local state is forbidden.");
         setSyncStatus("error");
       } else {
-        // Profile exists - sync status
         setSyncStatus("synced");
       }
     } catch (err) {
@@ -166,7 +157,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setUser(null);
   };
 
-  // Safe persistence effect with OCC, FIFO queue and StrictMode safeguards
   useEffect(() => {
     if (!isInitialized) {
       setIsInitialized(true);
@@ -179,11 +169,9 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const currentJson = JSON.stringify(state);
 
-    // If this is the very first check after initialization, compare against the initial sanitized snapshot
-    // to prevent unneeded first write when loadLocalStateWithSession returned sanitized state differing from raw JSON.
     if (initialSanitizedJsonRef.current !== null) {
       const initialSnapshot = initialSanitizedJsonRef.current;
-      initialSanitizedJsonRef.current = null; // consume once
+      initialSanitizedJsonRef.current = null;
       if (currentJson === initialSnapshot) {
         return;
       }
@@ -191,7 +179,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const lastConfirmed = sessionRef.current.getLastConfirmedJson();
 
-    // If state hasn't changed from the last confirmed baseline, skip saving
     if (currentJson === lastConfirmed) {
       return;
     }
@@ -217,7 +204,15 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   }, [state, isInitialized]);
 
-  // Touch streak when app loads or activity happens
+  // Helper to append outbox event with single generated event_id
+  const createOutboxEvent = (type: OutboxEventType, payload: Record<string, any>): OutboxEvent => ({
+    event_id: generateEventId(),
+    event_type: type,
+    created_at: new Date().toISOString(),
+    payload,
+    status: "pending",
+  });
+
   const touchStreak = useCallback(() => {
     if (saveDisabledRef.current) return;
     setState((prev) => {
@@ -229,6 +224,12 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (prev.profile.lastActiveDate === todayStr && prev.profile.streak === newStreak && prev.profile.maxStreak === newMaxStreak) {
         return prev;
       }
+      const event = createOutboxEvent("STREAK_TOUCHED", {
+        streak: newStreak,
+        maxStreak: newMaxStreak,
+        lastActiveDate: todayStr,
+      });
+
       return {
         ...prev,
         profile: {
@@ -238,11 +239,11 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           lastActiveDate: todayStr,
           updatedAt: new Date().toISOString(),
         },
+        outbox: [...prev.outbox, event],
       };
     });
   }, []);
 
-  // Add a new verse
   const addVerse = useCallback((input: NewVerseInput): Verse | null => {
     if (saveDisabledRef.current) {
       return null;
@@ -260,39 +261,42 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       createdAt: new Date().toISOString(),
     };
 
+    const event = createOutboxEvent("VERSE_CREATED", { verse: newVerse });
+
     setState((prev) => ({
       ...prev,
       verses: [newVerse, ...prev.verses],
+      outbox: [...prev.outbox, event],
     }));
 
     return newVerse;
   }, []);
 
-  // Update existing verse
   const updateVerse = useCallback((id: string, updates: Partial<Verse>) => {
     if (saveDisabledRef.current) return;
+    const event = createOutboxEvent("VERSE_UPDATED", { id, updates });
     setState((prev) => ({
       ...prev,
       verses: prev.verses.map((v) => (v.id === id ? { ...v, ...updates } : v)),
+      outbox: [...prev.outbox, event],
     }));
   }, []);
 
-  // Delete verse
   const deleteVerse = useCallback((id: string) => {
     if (saveDisabledRef.current) return;
+    const event = createOutboxEvent("VERSE_DELETED", { id });
     setState((prev) => ({
       ...prev,
       verses: prev.verses.filter((v) => v.id !== id),
+      outbox: [...prev.outbox, event],
     }));
   }, []);
 
-  // Get single verse
   const getVerseById = useCallback(
     (id: string) => state.verses.find((v) => v.id === id),
     [state.verses]
   );
 
-  // Use 1 heart
   const useHeart = useCallback((): boolean => {
     if (saveDisabledRef.current) return false;
     let decreased = false;
@@ -302,6 +306,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       decreased = true;
       const nextHearts = Math.max(0, prev.profile.hearts - 1);
+      const event = createOutboxEvent("HEARTS_REFILLED", { hearts: nextHearts, reason: "used" }); // or heart used event
       return {
         ...prev,
         profile: {
@@ -309,18 +314,20 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           hearts: nextHearts,
           updatedAt: new Date().toISOString(),
         },
+        outbox: [...prev.outbox, event],
       };
     });
     return decreased;
   }, []);
 
-  // Refill hearts (default to full = 5)
   const refillHearts = useCallback((amount?: number) => {
     if (saveDisabledRef.current) return;
     setState((prev) => {
       const targetHearts = amount !== undefined 
         ? Math.min(prev.profile.maxHearts, prev.profile.hearts + amount)
         : prev.profile.maxHearts;
+
+      const event = createOutboxEvent("HEARTS_REFILLED", { hearts: targetHearts });
 
       return {
         ...prev,
@@ -330,25 +337,29 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           lastHeartRefillAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         },
+        outbox: [...prev.outbox, event],
       };
     });
   }, []);
 
-  // Add XP points
   const addXp = useCallback((amount: number) => {
     if (saveDisabledRef.current) return;
     if (amount <= 0) return;
-    setState((prev) => ({
-      ...prev,
-      profile: {
-        ...prev.profile,
-        xp: prev.profile.xp + amount,
-        updatedAt: new Date().toISOString(),
-      },
-    }));
+    setState((prev) => {
+      const newXp = prev.profile.xp + amount;
+      const event = createOutboxEvent("XP_ADDED", { amount, totalXp: newXp });
+      return {
+        ...prev,
+        profile: {
+          ...prev.profile,
+          xp: newXp,
+          updatedAt: new Date().toISOString(),
+        },
+        outbox: [...prev.outbox, event],
+      };
+    });
   }, []);
 
-  // Helper to update daily activity and game mode stats in state builder
   const updateProfileActivityAndStats = (
     profile: UserProfile,
     isCorrect: boolean,
@@ -398,7 +409,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   };
 
-  // Record practice outcome for a specific verse (standard modes)
   const recordPracticeResult = useCallback(
     (
       verseId: string,
@@ -469,10 +479,19 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           gameMode
         );
 
+        const event = createOutboxEvent("PRACTICE_RECORDED", {
+          verseId,
+          isCorrect,
+          xpEarned: calculatedXp,
+          gameMode: gameMode || "order",
+          masteryLevel: targetMastery,
+        });
+
         return {
           ...prev,
           profile: updatedProfile,
           verses: updatedVerses,
+          outbox: [...prev.outbox, event],
         };
       });
 
@@ -481,7 +500,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     []
   );
 
-  // Safe method for Vanishing text or self-assessment without hearts deduction
   const recordVanishingAssessment = useCallback(
     (verseId: string, score: number, xpEarned: number) => {
       if (saveDisabledRef.current) {
@@ -535,10 +553,18 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           "vanishing"
         );
 
+        const event = createOutboxEvent("VANISHING_RECORDED", {
+          verseId,
+          score,
+          xpEarned,
+          masteryLevel: targetMastery,
+        });
+
         return {
           ...prev,
           profile: updatedProfile,
           verses: updatedVerses,
+          outbox: [...prev.outbox, event],
         };
       });
 
@@ -547,18 +573,17 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     []
   );
 
-  // Reset to initial factory defaults
   const resetToDefaults = useCallback(() => {
     if (saveDisabledRef.current) return;
     const fresh: VersikState = {
       profile: { ...DEFAULT_PROFILE, updatedAt: new Date().toISOString() },
       verses: [...DEFAULT_VERSES],
-      version: 2,
+      outbox: [createOutboxEvent("STATE_RESET", {})],
+      version: 3,
     };
     setState(fresh);
   }, []);
 
-  // Export to CSV with UTF-8 BOM for Czech diacritics
   const exportToCsv = useCallback((): string => {
     const BOM = "\uFEFF";
     const header = "Reference;Text;Překlad;Kategorie;Úroveň;Správně;Chybně\n";
@@ -575,7 +600,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return BOM + header + rows;
   }, [state.verses]);
 
-  // Import from CSV
   const importFromCsv = useCallback((csvText: string): { added: number; errors: string[] } => {
     if (saveDisabledRef.current) {
       return { added: 0, errors: ["Ukládání dat selhalo. Import je zablokován."] };
@@ -587,6 +611,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const errors: string[] = [];
     const newVerses: Verse[] = [];
+    const newOutboxEvents: OutboxEvent[] = [];
 
     const startIndex = lines[0].toLowerCase().includes("reference") || lines[0].toLowerCase().includes("text") ? 1 : 0;
 
@@ -624,7 +649,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         continue;
       }
 
-      newVerses.push({
+      const verseItem: Verse = {
         id: `verse-csv-${Date.now()}-${i}-${Math.random().toString(36).substring(2, 6)}`,
         reference,
         text,
@@ -635,13 +660,17 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         mistakesCount: 0,
         lastPracticedAt: null,
         createdAt: new Date().toISOString(),
-      });
+      };
+
+      newVerses.push(verseItem);
+      newOutboxEvents.push(createOutboxEvent("VERSE_CREATED", { verse: verseItem }));
     }
 
     if (newVerses.length > 0) {
       setState((prev) => ({
         ...prev,
         verses: [...newVerses, ...prev.verses],
+        outbox: [...prev.outbox, ...newOutboxEvents],
       }));
     }
 

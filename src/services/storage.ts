@@ -1,9 +1,9 @@
-import { Verse, UserProfile, VersikState, DailyActivityItem, GameModeStats } from "@/types/versik";
+import { Verse, UserProfile, VersikState, DailyActivityItem, GameModeStats, OutboxEvent, OutboxEventType } from "@/types/versik";
 import { DEFAULT_PROFILE, DEFAULT_VERSES } from "@/data/defaultVerses";
 
 const STORAGE_KEY = "versik_app_state_v1";
 const INITIAL_SYNC_STORAGE_KEY = "versik_initial_sync_v1";
-const CURRENT_VERSION = 2;
+const CURRENT_VERSION = 3;
 
 export type InitialSyncStatus = "pending" | "in_progress" | "completed";
 
@@ -30,7 +30,7 @@ export interface InitialSyncIntent {
 }
 
 /**
- * Validates and repairs user profile data from raw storage, supporting migration from v1 to v2
+ * Validates and repairs user profile data from raw storage
  */
 export function sanitizeProfile(raw: unknown): UserProfile {
   if (!raw || typeof raw !== "object") {
@@ -138,6 +138,37 @@ export function sanitizeVerses(raw: unknown): Verse[] {
 }
 
 /**
+ * Validates and repairs outbox events list from raw storage
+ */
+export function sanitizeOutbox(raw: unknown): OutboxEvent[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+
+  const sanitized: OutboxEvent[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const e = item as Partial<OutboxEvent>;
+
+    if (typeof e.event_id !== "string" || !e.event_id.trim()) continue;
+    if (typeof e.event_type !== "string" || !e.event_type.trim()) continue;
+    if (typeof e.created_at !== "string" || !isValidISODateTime(e.created_at)) continue;
+
+    const status = e.status === "processing" || e.status === "synced" || e.status === "failed" ? e.status : "pending";
+
+    sanitized.push({
+      event_id: e.event_id.trim(),
+      event_type: e.event_type as OutboxEventType,
+      created_at: e.created_at,
+      payload: e.payload && typeof e.payload === "object" ? e.payload : {},
+      status,
+    });
+  }
+
+  return sanitized;
+}
+
+/**
  * Load full state from localStorage with migration and corruption protection
  */
 export function loadLocalState(): VersikState {
@@ -147,6 +178,7 @@ export function loadLocalState(): VersikState {
       return {
         profile: { ...DEFAULT_PROFILE },
         verses: [...DEFAULT_VERSES],
+        outbox: [],
         version: CURRENT_VERSION,
       };
     }
@@ -155,6 +187,7 @@ export function loadLocalState(): VersikState {
     return {
       profile: sanitizeProfile(parsed?.profile),
       verses: sanitizeVerses(parsed?.verses),
+      outbox: sanitizeOutbox(parsed?.outbox),
       version: CURRENT_VERSION,
     };
   } catch (error) {
@@ -162,6 +195,7 @@ export function loadLocalState(): VersikState {
     return {
       profile: { ...DEFAULT_PROFILE },
       verses: [...DEFAULT_VERSES],
+      outbox: [],
       version: CURRENT_VERSION,
     };
   }
@@ -181,29 +215,10 @@ export interface PersistenceSaveResult {
 export type PersistenceSessionState = "uninitialized" | "ready" | "error";
 
 export interface PersistenceSession {
-  /**
-   * Returns the initialization status of this session ("uninitialized" | "ready" | "error").
-   */
   getState(): PersistenceSessionState;
-
-  /**
-   * Returns the last confirmed JSON string identity held by this session (or null if empty storage).
-   */
   getLastConfirmedJson(): string | null;
-
-  /**
-   * Updates the last confirmed JSON string identity in this session and sets state to "ready".
-   */
   setLastConfirmedJson(json: string | null): void;
-
-  /**
-   * Returns true if session is blocked.
-   */
   isBlocked(): boolean;
-
-  /**
-   * Sets session block flag to true.
-   */
   block(): void;
 }
 
@@ -274,6 +289,7 @@ export function loadLocalStateWithSession(): LocalStateLoadResult {
       const state: VersikState = {
         profile: { ...DEFAULT_PROFILE },
         verses: [...DEFAULT_VERSES],
+        outbox: [],
         version: CURRENT_VERSION,
       };
       const session = createPersistenceSession(null, "ready");
@@ -291,6 +307,7 @@ export function loadLocalStateWithSession(): LocalStateLoadResult {
       const state: VersikState = {
         profile: { ...DEFAULT_PROFILE },
         verses: [...DEFAULT_VERSES],
+        outbox: [],
         version: CURRENT_VERSION,
       };
       const session = createPersistenceSession(null, "error");
@@ -304,6 +321,7 @@ export function loadLocalStateWithSession(): LocalStateLoadResult {
     const state: VersikState = {
       profile: sanitizeProfile(parsed?.profile),
       verses: sanitizeVerses(parsed?.verses),
+      outbox: sanitizeOutbox(parsed?.outbox),
       version: CURRENT_VERSION,
     };
 
@@ -317,6 +335,7 @@ export function loadLocalStateWithSession(): LocalStateLoadResult {
     const state: VersikState = {
       profile: { ...DEFAULT_PROFILE },
       verses: [...DEFAULT_VERSES],
+      outbox: [],
       version: CURRENT_VERSION,
     };
     const session = createPersistenceSession(null, "error");
@@ -345,7 +364,6 @@ export function saveLocalStateSafe(
       return { status };
     };
 
-    // 1. Check if session is already blocked at the start of task
     if (session.isBlocked()) {
       return fail("error");
     }
@@ -371,7 +389,6 @@ export function saveLocalStateSafe(
         "versik_state_write",
         { mode: "exclusive" },
         async () => {
-          // Check block again right inside Web Lock callback, before OCC check and write
           if (session.isBlocked()) {
             return fail("error");
           }
@@ -385,19 +402,16 @@ export function saveLocalStateSafe(
 
           const sessionLastJson = session.getLastConfirmedJson();
 
-          // OCC check: Compare original JSON string precisely against session last confirmed JSON.
           if (currentJson !== sessionLastJson) {
             return fail("conflict");
           }
 
-          // Save new JSON to localStorage
           try {
             localStorage.setItem(STORAGE_KEY, newJson);
           } catch {
             return fail("error");
           }
 
-          // Update session identity only upon successful write
           session.setLastConfirmedJson(newJson);
 
           return { status: "success" };
@@ -408,7 +422,6 @@ export function saveLocalStateSafe(
     }
   };
 
-  // FIFO queue execution: chain tasks so previous errors do not break subsequent queue execution
   const promise = queueTail.then(
     () => task(),
     () => task()
@@ -454,6 +467,21 @@ export function calculateUpdatedStreak(currentStreak: number, currentMaxStreak: 
 }
 
 /**
+ * Helper to generate a unique UUID v4 for outbox event_id
+ */
+export function generateEventId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  // Fallback UUID v4 generator
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = Math.random() * 16 | 0;
+    const v = c === 'x' ? r : (r & 0x3 | 0x8);
+    return v.toString(16);
+  });
+}
+
+/**
  * Helper to validate UUID format
  */
 function isValidUUID(uuid: string): boolean {
@@ -494,9 +522,6 @@ function isValidISODateTime(str: string): boolean {
   return !isNaN(parsed);
 }
 
-/**
- * 1. Internal helper for strict YYYY-MM-DD date validation
- */
 function isValidStrictDate(str: string): boolean {
   if (typeof str !== "string") return false;
   const dateRegex = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -520,9 +545,6 @@ function isValidStrictDate(str: string): boolean {
   return true;
 }
 
-/**
- * Sanitizes and validates raw InitialSyncIntent object
- */
 function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
   if (!raw || typeof raw !== "object") {
     return null;
@@ -823,9 +845,6 @@ function sanitizeInitialSyncIntent(raw: unknown): InitialSyncIntent | null {
   };
 }
 
-/**
- * Vytvoří a bezpečně uloží nový registrační záměr (InitialSyncIntent) pro počáteční synchronizaci.
- */
 export async function createInitialSyncIntent(): Promise<InitialSyncIntent | null> {
   try {
     if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
@@ -877,9 +896,6 @@ export async function createInitialSyncIntent(): Promise<InitialSyncIntent | nul
   }
 }
 
-/**
- * Loads and validates the initial sync intent from separate storage.
- */
 export function loadInitialSyncIntent(): InitialSyncIntent | null {
   try {
     const raw = localStorage.getItem(INITIAL_SYNC_STORAGE_KEY);
@@ -893,9 +909,6 @@ export function loadInitialSyncIntent(): InitialSyncIntent | null {
   }
 }
 
-/**
- * Safely saves the sync intent.
- */
 export function saveInitialSyncIntent(intent: InitialSyncIntent): boolean {
   try {
     const rawStored = localStorage.getItem(INITIAL_SYNC_STORAGE_KEY);
@@ -938,39 +951,26 @@ export function saveInitialSyncIntent(intent: InitialSyncIntent): boolean {
   }
 }
 
-/**
- * Removes only the separate migration intent if completed and valid.
- */
 export function clearInitialSyncIntent(): void {
   try {
     const raw = localStorage.getItem(INITIAL_SYNC_STORAGE_KEY);
-
     if (raw === null) {
       return;
     }
-
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch {
       return;
     }
-
     const current = sanitizeInitialSyncIntent(parsed);
-
     if (!current || current.status !== "completed") {
       return;
     }
-
     localStorage.removeItem(INITIAL_SYNC_STORAGE_KEY);
-  } catch {
-    // Preserve migration data on any storage error.
-  }
+  } catch {}
 }
 
-/**
- * Binds an unassigned intent to a specific user UUID.
- */
 export function bindInitialSyncIntentToUser(userId: string): boolean {
   if (!userId || typeof userId !== "string" || !isValidUUID(userId)) {
     return false;
@@ -989,9 +989,6 @@ export function bindInitialSyncIntentToUser(userId: string): boolean {
   return saveInitialSyncIntent(current);
 }
 
-/**
- * Safely updates migration status and batches list.
- */
 export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): boolean {
   const current = loadInitialSyncIntent();
   if (!current) {
@@ -1045,9 +1042,6 @@ export function updateInitialSyncIntent(updates: Partial<InitialSyncIntent>): bo
   return saveInitialSyncIntent(sanitizedCandidate);
 }
 
-/**
- * Creates and saves an immutable snapshot of local data for migration.
- */
 export function createInitialSyncSnapshot(): InitialSyncSnapshot | null {
   const current = loadInitialSyncIntent();
   if (!current) {
@@ -1107,9 +1101,6 @@ export function createInitialSyncSnapshot(): InitialSyncSnapshot | null {
   }
 }
 
-/**
- * Loads and validates the immutable snapshot from the current migration intent.
- */
 export function loadInitialSyncSnapshot(): InitialSyncSnapshot | null {
   const current = loadInitialSyncIntent();
   if (!current || !current.snapshot) {

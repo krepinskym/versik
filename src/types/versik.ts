@@ -39,8 +39,28 @@ export interface UserProfile {
   gameModeStats: GameModeStats;
 }
 
+export type OutboxEventType =
+  | "VERSE_CREATED"
+  | "VERSE_UPDATED"
+  | "VERSE_DELETED"
+  | "PRACTICE_RECORDED"
+  | "VANISHING_RECORDED"
+  | "XP_ADDED"
+  | "STREAK_TOUCHED"
+  | "HEARTS_REFILLED"
+  | "STATE_RESET";
+
+export interface OutboxEvent {
+  event_id: string; // stabilní unikátní event_id (UUID v4)
+  event_type: OutboxEventType;
+  created_at: string; // ISO timestamp
+  payload: Record<string, any>;
+  status: "pending" | "processing" | "synced" | "failed";
+}
+
 export interface VersikState {
   profile: UserProfile;
   verses: Verse[];
+  outbox: OutboxEvent[];
   version: number;
 }
