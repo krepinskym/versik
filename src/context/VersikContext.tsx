@@ -89,6 +89,8 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const saveSequenceRef = useRef(0);
   const saveDisabledRef = useRef(initialData.status === "error");
+  const profileLoadingMapRef = useRef<Map<string, Promise<void>>>(new Map());
+  const authUserIdRef = useRef<string | null>(null);
 
   const updateState = useCallback((updater: (prev: VersikState) => VersikState): VersikState => {
     const nextState = updater(stateRef.current);
@@ -107,9 +109,11 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           console.error("Error getting session:", error.message);
         }
         if (isMounted) {
-          setUser(session?.user ?? null);
-          if (session?.user) {
-            await ensureAndLoadProfile(session.user);
+          const u = session?.user ?? null;
+          setUser(u);
+          authUserIdRef.current = u?.id ?? null;
+          if (u) {
+            await ensureAndLoadProfile(u);
           }
         }
       } catch (err) {
@@ -127,6 +131,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (isMounted) {
         const currentUser = session?.user ?? null;
         setUser(currentUser);
+        authUserIdRef.current = currentUser?.id ?? null;
         setAuthLoading(false);
 
         if (event === "SIGNED_IN" && currentUser) {
@@ -145,30 +150,50 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, []);
 
-  async function ensureAndLoadProfile(authUser: User) {
-    try {
-      const { data: existingProfile, error: fetchError } = await supabase
-        .from("profiles")
-        .select("*")
-        .eq("id", authUser.id)
-        .maybeSingle();
-
-      if (fetchError) {
-        console.error("Error fetching profile from Supabase:", fetchError.message);
-        setSyncStatus("error");
-        return;
-      }
-
-      if (!existingProfile) {
-        console.error("Error: Cloud profile missing for authenticated user. Automatic creation from local state is forbidden.");
-        setSyncStatus("error");
-      } else {
-        setSyncStatus("synced");
-      }
-    } catch (err) {
-      console.error("Profile sync exception:", err);
-      setSyncStatus("error");
+  function ensureAndLoadProfile(authUser: User): Promise<void> {
+    const map = profileLoadingMapRef.current;
+    if (map.has(authUser.id)) {
+      return map.get(authUser.id)!;
     }
+
+    const promise = (async () => {
+      try {
+        const { data: existingProfile, error: fetchError } = await supabase
+          .from("profiles")
+          .select("*")
+          .eq("id", authUser.id)
+          .maybeSingle();
+
+        if (authUserIdRef.current !== authUser.id) {
+          return;
+        }
+
+        if (fetchError) {
+          console.error("Error fetching profile from Supabase:", fetchError.message);
+          setSyncStatus("error");
+          return;
+        }
+
+        if (!existingProfile) {
+          console.error("Error: Cloud profile missing for authenticated user. Automatic creation from local state is forbidden.");
+          setSyncStatus("error");
+        } else {
+          setSyncStatus("synced");
+        }
+      } catch (err) {
+        if (authUserIdRef.current === authUser.id) {
+          console.error("Profile sync exception:", err);
+          setSyncStatus("error");
+        }
+      } finally {
+        if (map.get(authUser.id) === promise) {
+          map.delete(authUser.id);
+        }
+      }
+    })();
+
+    map.set(authUser.id, promise);
+    return promise;
   }
 
   const refreshProfile = async () => {
