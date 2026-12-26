@@ -1,6 +1,50 @@
 import { supabase, isSupabaseConfigured } from "@/integrations/supabase/client";
 import { Verse, UserProfile } from "@/types/versik";
 
+const HEX_64_REGEX = /^[0-9a-f]{64}$/;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[4][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * Acquire initial sync lock via Supabase RPC
+ */
+export async function acquireInitialSyncLock(
+  secret: string,
+  expectedBatchCount: number
+): Promise<string | null> {
+  if (!isSupabaseConfigured) {
+    return null;
+  }
+
+  if (typeof secret !== "string" || !HEX_64_REGEX.test(secret)) {
+    return null;
+  }
+
+  if (typeof expectedBatchCount !== "number" || !Number.isInteger(expectedBatchCount) || expectedBatchCount < 0 || expectedBatchCount > 1000) {
+    return null;
+  }
+
+  try {
+    const { data, error } = await supabase.rpc("acquire_initial_sync_lock", {
+      p_secret: secret,
+      p_expected_batch_count: expectedBatchCount,
+    });
+
+    if (error) {
+      console.warn("[SupabaseSync] acquire_initial_sync_lock RPC error:", error.message);
+      return null;
+    }
+
+    if (typeof data !== "string" || !UUID_REGEX.test(data)) {
+      return null;
+    }
+
+    return data;
+  } catch (err) {
+    console.warn("[SupabaseSync] acquire_initial_sync_lock exception:", err);
+    return null;
+  }
+}
+
 /**
  * Service providing hooks for future Supabase synchronization.
  * Safe to call even when unauthenticated or offline.
