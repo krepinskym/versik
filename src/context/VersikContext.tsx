@@ -123,14 +123,18 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     initAuth();
 
-    const { data: authListener } = supabase.auth.onAuthStateChange(async (event, session) => {
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
       if (isMounted) {
         const currentUser = session?.user ?? null;
         setUser(currentUser);
         setAuthLoading(false);
 
         if (event === "SIGNED_IN" && currentUser) {
-          await ensureAndLoadProfile(currentUser);
+          setTimeout(() => {
+            if (isMounted) {
+              void ensureAndLoadProfile(currentUser);
+            }
+          }, 0);
         }
       }
     });
