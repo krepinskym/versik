@@ -6,6 +6,7 @@ import { DEFAULT_PROFILE, DEFAULT_VERSES } from "@/data/defaultVerses";
 import {
   loadLocalStateWithSession,
   saveLocalStateSafe,
+  flushPersistenceQueue,
   calculateUpdatedStreak,
   generateEventId,
   PersistenceSession,
@@ -56,6 +57,11 @@ export interface VersikContextValue {
   resetToDefaults: () => void;
   exportToCsv: () => string;
   importFromCsv: (csvText: string) => { added: number; errors: string[] };
+  // Snapshot
+  prepareLocalStateSnapshot: () => Promise<
+    | { status: "success"; state: VersikState }
+    | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" }
+  >;
 }
 
 const VersikContext = createContext<VersikContextValue | undefined>(undefined);
@@ -211,6 +217,52 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     });
   }, [state, isInitialized]);
+
+  const prepareLocalStateSnapshot = useCallback(async (): Promise<
+    | { status: "success"; state: VersikState }
+    | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" }
+  > => {
+    if (saveDisabledRef.current || sessionRef.current.isBlocked() || sessionRef.current.getState() === "error") {
+      return { status: "blocked" };
+    }
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (saveDisabledRef.current || sessionRef.current.isBlocked()) {
+        return { status: "blocked" };
+      }
+
+      await flushPersistenceQueue();
+
+      if (saveDisabledRef.current || sessionRef.current.isBlocked()) {
+        return { status: "blocked" };
+      }
+
+      const currentState = stateRef.current;
+      let capturedJson: string;
+      let clonedState: VersikState;
+
+      try {
+        capturedJson = JSON.stringify(currentState);
+        clonedState = JSON.parse(capturedJson);
+      } catch {
+        return { status: "error" };
+      }
+
+      const res = await saveLocalStateSafe(clonedState, sessionRef.current);
+      if (res.status !== "success") {
+        return { status: res.status };
+      }
+
+      if (stateRef.current === currentState) {
+        const verifyJson = JSON.stringify(stateRef.current);
+        if (verifyJson === capturedJson) {
+          return { status: "success", state: clonedState };
+        }
+      }
+    }
+
+    return { status: "state_changed" };
+  }, []);
 
   // Helper to append outbox event with single generated event_id
   const createOutboxEvent = (type: OutboxEventType, payload: Record<string, any>, createdAtIso?: string): OutboxEvent => ({
@@ -738,6 +790,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       resetToDefaults,
       exportToCsv,
       importFromCsv,
+      prepareLocalStateSnapshot,
     }),
     [
       state.verses,
@@ -762,6 +815,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       resetToDefaults,
       exportToCsv,
       importFromCsv,
+      prepareLocalStateSnapshot,
     ]
   );
 
