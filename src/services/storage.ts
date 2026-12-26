@@ -1024,6 +1024,19 @@ export async function saveInitialSyncSnapshot(state: VersikState): Promise<Initi
         return intent;
       }
 
+      if (!Array.isArray(state.outbox)) {
+        return null;
+      }
+
+      let lastIncludedEventId: string | null = null;
+      if (state.outbox.length > 0) {
+        const lastEvent = state.outbox[state.outbox.length - 1];
+        if (!lastEvent || typeof lastEvent.event_id !== "string" || !UUID_REGEX.test(lastEvent.event_id)) {
+          return null;
+        }
+        lastIncludedEventId = lastEvent.event_id;
+      }
+
       const profileCopy = sanitizeProfile(state.profile);
       const versesCopy = sanitizeVerses(state.verses);
 
@@ -1040,14 +1053,6 @@ export async function saveInitialSyncSnapshot(state: VersikState): Promise<Initi
           batchId: window.crypto.randomUUID(),
           verseIds,
         });
-      }
-
-      let lastIncludedEventId: string | null = null;
-      if (state.outbox && state.outbox.length > 0) {
-        const lastEvent = state.outbox[state.outbox.length - 1];
-        if (lastEvent && typeof lastEvent.event_id === "string" && UUID_REGEX.test(lastEvent.event_id)) {
-          lastIncludedEventId = lastEvent.event_id;
-        }
       }
 
       const snapshot: InitialSyncSnapshot = {
