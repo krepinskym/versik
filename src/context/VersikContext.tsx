@@ -248,15 +248,25 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return { status: "error" };
       }
 
-      const res = await saveLocalStateSafe(clonedState, sessionRef.current);
+      let res: { status: "success" | "conflict" | "error" | "no_web_locks" };
+      try {
+        res = await saveLocalStateSafe(clonedState, sessionRef.current);
+      } catch {
+        return { status: "error" };
+      }
+
       if (res.status !== "success") {
         return { status: res.status };
       }
 
       if (stateRef.current === currentState) {
-        const verifyJson = JSON.stringify(stateRef.current);
-        if (verifyJson === capturedJson) {
-          return { status: "success", state: clonedState };
+        try {
+          const verifyJson = JSON.stringify(stateRef.current);
+          if (verifyJson === capturedJson) {
+            return { status: "success", state: clonedState };
+          }
+        } catch {
+          return { status: "error" };
         }
       }
     }
