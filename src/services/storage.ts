@@ -1150,7 +1150,18 @@ export async function saveInitialSyncLock(
         return null;
       }
 
-      const targetUserId = intent.userId === null ? userId : intent.userId;
+      if (intent.fencingToken !== null) {
+        return null;
+      }
+
+      const origSecret = intent.secret;
+      const origUserId = intent.userId;
+      const origFencingToken = intent.fencingToken;
+      const origExpectedBatchCount = intent.expectedBatchCount;
+      const origBatches = intent.batches;
+      const origSnapshotJson = JSON.stringify(intent.snapshot);
+
+      const targetUserId = origUserId === null ? userId : origUserId;
 
       const updatedIntent: InitialSyncIntent = {
         ...intent,
@@ -1163,11 +1174,14 @@ export async function saveInitialSyncLock(
 
       const verified = loadInitialSyncIntent();
       if (!verified ||
+          verified.secret !== origSecret ||
           verified.userId !== targetUserId ||
           verified.fencingToken !== fencingToken ||
           verified.status !== "in_progress" ||
-          verified.expectedBatchCount !== intent.expectedBatchCount ||
-          !verified.snapshot) {
+          verified.expectedBatchCount !== origExpectedBatchCount ||
+          !areBatchesEqual(verified.batches, origBatches) ||
+          !verified.snapshot ||
+          JSON.stringify(verified.snapshot) !== origSnapshotJson) {
         return null;
       }
 
