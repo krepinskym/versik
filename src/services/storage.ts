@@ -636,6 +636,18 @@ export function loadLocalStateWithSession(): LocalStateLoadResult {
 let queueTail: Promise<any> = Promise.resolve();
 
 /**
+ * Waits for completion of all writes already enqueued in queueTail.
+ */
+export async function flushPersistenceQueue(): Promise<void> {
+  const currentTail = queueTail;
+  try {
+    await currentTail;
+  } catch {
+    // Ignore errors from previous queue promises so flushing completes safely
+  }
+}
+
+/**
  * Safely saves state with FIFO queue, Web Locks, and OCC.
  */
 export function saveLocalStateSafe(
