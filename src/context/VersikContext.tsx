@@ -10,6 +10,8 @@ import {
   calculateUpdatedStreak,
   generateEventId,
   PersistenceSession,
+  saveInitialSyncSnapshot,
+  InitialSyncIntent,
 } from "@/services/storage";
 
 export interface NewVerseInput {
@@ -61,6 +63,10 @@ export interface VersikContextValue {
   prepareLocalStateSnapshot: () => Promise<
     | { status: "success"; state: VersikState }
     | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" }
+  >;
+  prepareInitialSyncSnapshot: () => Promise<
+    | { status: "success"; intent: InitialSyncIntent }
+    | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" | "snapshot_unavailable" }
   >;
 }
 
@@ -273,6 +279,27 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     return { status: "state_changed" };
   }, []);
+
+  const prepareInitialSyncSnapshot = useCallback(async (): Promise<
+    | { status: "success"; intent: InitialSyncIntent }
+    | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" | "snapshot_unavailable" }
+  > => {
+    try {
+      const localResult = await prepareLocalStateSnapshot();
+      if (localResult.status !== "success") {
+        return localResult;
+      }
+
+      const intent = await saveInitialSyncSnapshot(localResult.state);
+      if (intent === null) {
+        return { status: "snapshot_unavailable" };
+      }
+
+      return { status: "success", intent };
+    } catch {
+      return { status: "snapshot_unavailable" };
+    }
+  }, [prepareLocalStateSnapshot]);
 
   // Helper to append outbox event with single generated event_id
   const createOutboxEvent = (type: OutboxEventType, payload: Record<string, any>, createdAtIso?: string): OutboxEvent => ({
@@ -804,6 +831,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       exportToCsv,
       importFromCsv,
       prepareLocalStateSnapshot,
+      prepareInitialSyncSnapshot,
     }),
     [
       state.verses,
@@ -829,6 +857,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       exportToCsv,
       importFromCsv,
       prepareLocalStateSnapshot,
+      prepareInitialSyncSnapshot,
     ]
   );
 
