@@ -832,9 +832,12 @@ function sanitizeInitialSnapshot(raw: unknown): InitialSyncSnapshot {
     throw new Error("Some verses in snapshot were omitted from batches");
   }
 
-  const lastIncludedEventId = s.lastIncludedEventId === null || (typeof s.lastIncludedEventId === "string" && (UUID_REGEX.test(s.lastIncludedEventId) || s.lastIncludedEventId === ""))
-    ? s.lastIncludedEventId
-    : (() => { throw new Error("Invalid lastIncludedEventId"); })();
+  if (s.lastIncludedEventId !== null &&
+      (typeof s.lastIncludedEventId !== "string" || !UUID_REGEX.test(s.lastIncludedEventId))) {
+    throw new Error("Invalid lastIncludedEventId");
+  }
+
+  const lastIncludedEventId: string | null = s.lastIncludedEventId;
 
   return {
     profile,
