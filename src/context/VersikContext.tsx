@@ -156,7 +156,14 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return map.get(authUser.id)!;
     }
 
-    const promise = (async () => {
+    let resolvePromise!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      resolvePromise = resolve;
+    });
+
+    map.set(authUser.id, promise);
+
+    (async () => {
       try {
         const { data: existingProfile, error: fetchError } = await supabase
           .from("profiles")
@@ -165,12 +172,14 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           .maybeSingle();
 
         if (authUserIdRef.current !== authUser.id) {
+          resolvePromise();
           return;
         }
 
         if (fetchError) {
           console.error("Error fetching profile from Supabase:", fetchError.message);
           setSyncStatus("error");
+          resolvePromise();
           return;
         }
 
@@ -180,11 +189,13 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         } else {
           setSyncStatus("synced");
         }
+        resolvePromise();
       } catch (err) {
         if (authUserIdRef.current === authUser.id) {
           console.error("Profile sync exception:", err);
           setSyncStatus("error");
         }
+        resolvePromise();
       } finally {
         if (map.get(authUser.id) === promise) {
           map.delete(authUser.id);
@@ -192,7 +203,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     })();
 
-    map.set(authUser.id, promise);
     return promise;
   }
 
