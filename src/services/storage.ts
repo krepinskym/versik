@@ -1010,6 +1010,92 @@ export async function createInitialSyncIntent(): Promise<InitialSyncIntent | nul
 }
 
 /**
+ * Save Initial Sync Snapshot into existing InitialSyncIntent with Web Lock protection.
+ */
+export async function saveInitialSyncSnapshot(state: VersikState): Promise<InitialSyncIntent | null> {
+  const performSave = async (): Promise<InitialSyncIntent | null> => {
+    try {
+      const intent = loadInitialSyncIntent();
+      if (!intent) {
+        return null;
+      }
+
+      if (intent.snapshot !== null) {
+        return intent;
+      }
+
+      const profileCopy = sanitizeProfile(state.profile);
+      const versesCopy = sanitizeVerses(state.verses);
+
+      const batches: InitialSyncBatch[] = [];
+      for (let i = 0; i < versesCopy.length; i += 100) {
+        const chunk = versesCopy.slice(i, i + 100);
+        const verseIds = chunk.map((v) => v.id);
+
+        if (typeof window === "undefined" || !window.crypto || typeof window.crypto.randomUUID !== "function") {
+          return null;
+        }
+
+        batches.push({
+          batchId: window.crypto.randomUUID(),
+          verseIds,
+        });
+      }
+
+      let lastIncludedEventId: string | null = null;
+      if (state.outbox && state.outbox.length > 0) {
+        const lastEvent = state.outbox[state.outbox.length - 1];
+        if (lastEvent && typeof lastEvent.event_id === "string" && UUID_REGEX.test(lastEvent.event_id)) {
+          lastIncludedEventId = lastEvent.event_id;
+        }
+      }
+
+      const snapshot: InitialSyncSnapshot = {
+        profile: profileCopy,
+        verses: versesCopy,
+        batches,
+        preparedAt: new Date().toISOString(),
+        lastIncludedEventId,
+      };
+
+      const updatedIntent: InitialSyncIntent = {
+        ...intent,
+        batches,
+        expectedBatchCount: batches.length,
+        snapshot,
+      };
+
+      localStorage.setItem(INTENT_STORAGE_KEY, JSON.stringify(updatedIntent));
+
+      const verified = loadInitialSyncIntent();
+      if (!verified || !verified.snapshot || verified.expectedBatchCount !== batches.length || verified.batches.length !== batches.length) {
+        return null;
+      }
+
+      return verified;
+    } catch {
+      return null;
+    }
+  };
+
+  if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
+    return null;
+  }
+
+  try {
+    return await navigator.locks.request(
+      "versik_intent_lock",
+      { mode: "exclusive" },
+      async () => {
+        return await performSave();
+      }
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Calculate streak update based on today's date and return new streak + max streak update
  */
 export function calculateUpdatedStreak(
