@@ -674,7 +674,10 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const fresh: VersikState = {
       profile: { ...DEFAULT_PROFILE, updatedAt: new Date().toISOString() },
       verses: [...DEFAULT_VERSES],
-      outbox: [createOutboxEvent("STATE_RESET", {})],
+      outbox: [
+        ...stateRef.current.outbox,
+        createOutboxEvent("STATE_RESET", {}),
+      ],
       version: 3,
     };
     updateState(() => fresh);
