@@ -37,6 +37,7 @@ export interface InitialSyncSnapshot {
   verses: Verse[];
   batches: InitialSyncBatch[];
   preparedAt: string;
+  lastIncludedEventId: string | null;
 }
 
 export type InitialSyncStatus = "pending" | "in_progress" | "completed";
@@ -831,11 +832,16 @@ function sanitizeInitialSnapshot(raw: unknown): InitialSyncSnapshot {
     throw new Error("Some verses in snapshot were omitted from batches");
   }
 
+  const lastIncludedEventId = s.lastIncludedEventId === null || (typeof s.lastIncludedEventId === "string" && (UUID_REGEX.test(s.lastIncludedEventId) || s.lastIncludedEventId === ""))
+    ? s.lastIncludedEventId
+    : (() => { throw new Error("Invalid lastIncludedEventId"); })();
+
   return {
     profile,
     verses,
     batches,
     preparedAt: s.preparedAt,
+    lastIncludedEventId,
   };
 }
 
