@@ -8,7 +8,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { User, LogOut, Mail, Lock, Eye, EyeOff, Sparkles, Heart, Zap, Flame, ShieldAlert, CheckCircle2 } from "lucide-react";
 
 export function ProfileScreen() {
-  const { user, authLoading, signOut, profile, refreshProfile } = useVersik();
+  const { user, authLoading, signOut, profile, refreshProfile, prepareInitialSyncSnapshot } = useVersik();
 
   // Auth form state
   const [isSignUp, setIsSignUp] = useState(false);
@@ -71,6 +71,23 @@ export function ProfileScreen() {
           }
         }
 
+        const snapshotResult = await prepareInitialSyncSnapshot();
+        if (snapshotResult.status !== "success") {
+          let errorMsg = "Nepodařilo se připravit počáteční synchronizační snapshot.";
+          if (snapshotResult.status === "no_web_locks") {
+            errorMsg = "Synchronizační zámky nejsou v tomto prohlížeči dostupné.";
+          } else if (snapshotResult.status === "conflict") {
+            errorMsg = "Došlo ke konfliktu souběžné synchronizace. Zkuste to prosím znovu.";
+          } else if (snapshotResult.status === "state_changed") {
+            errorMsg = "Stav dat se mezitím změnil. Zkuste registraci zopakovat.";
+          } else if (snapshotResult.status === "blocked") {
+            errorMsg = "Synchronizační proces je aktuálně zablokován jinou operací.";
+          }
+          setErrorMessage(errorMsg);
+          setLoading(false);
+          return;
+        }
+
         if (
           !window.crypto ||
           !window.crypto.subtle ||
@@ -84,7 +101,7 @@ export function ProfileScreen() {
         let secretHash: string;
         try {
           const encoder = new TextEncoder();
-          const dataBuffer = encoder.encode(intent.secret);
+          const dataBuffer = encoder.encode(snapshotResult.intent.secret);
           const hashBuffer = await window.crypto.subtle.digest("SHA-256", dataBuffer);
           const hashArray = Array.from(new Uint8Array(hashBuffer));
           secretHash = hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
