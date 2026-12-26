@@ -45,6 +45,7 @@ export type InitialSyncStatus = "pending" | "in_progress" | "completed";
 export interface InitialSyncIntent {
   secret: string;
   userId: string | null;
+  fencingToken: string | null;
   createdAt: string;
   expectedBatchCount: number | null;
   batches: InitialSyncBatch[];
@@ -893,6 +894,14 @@ export function loadInitialSyncIntent(): InitialSyncIntent | null {
       return null;
     }
 
+    let fencingToken: string | null = null;
+    if (parsed.fencingToken !== null && parsed.fencingToken !== undefined) {
+      if (typeof parsed.fencingToken !== "string" || !UUID_REGEX.test(parsed.fencingToken)) {
+        return null;
+      }
+      fencingToken = parsed.fencingToken;
+    }
+
     if (!isValidIsoDateStr(parsed.createdAt)) {
       return null;
     }
@@ -931,7 +940,7 @@ export function loadInitialSyncIntent(): InitialSyncIntent | null {
       }
     }
 
-    const allowedIntentKeys = new Set(["secret", "userId", "createdAt", "expectedBatchCount", "batches", "status", "snapshot"]);
+    const allowedIntentKeys = new Set(["secret", "userId", "fencingToken", "createdAt", "expectedBatchCount", "batches", "status", "snapshot"]);
     for (const ik of Object.keys(parsed)) {
       if (!allowedIntentKeys.has(ik)) {
         return null;
@@ -941,6 +950,7 @@ export function loadInitialSyncIntent(): InitialSyncIntent | null {
     return {
       secret: parsed.secret,
       userId: parsed.userId,
+      fencingToken,
       createdAt: parsed.createdAt,
       expectedBatchCount: parsed.expectedBatchCount,
       batches,
@@ -978,6 +988,7 @@ export async function createInitialSyncIntent(): Promise<InitialSyncIntent | nul
       const intent: InitialSyncIntent = {
         secret,
         userId: null,
+        fencingToken: null,
         createdAt: new Date().toISOString(),
         expectedBatchCount: null,
         batches: [],
@@ -1093,6 +1104,89 @@ export async function saveInitialSyncSnapshot(state: VersikState): Promise<Initi
       { mode: "exclusive" },
       async () => {
         return await performSave();
+      }
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Save Initial Sync Lock (userId and fencing token) into existing InitialSyncIntent with Web Lock protection.
+ */
+export async function saveInitialSyncLock(
+  userId: string,
+  fencingToken: string
+): Promise<InitialSyncIntent | null> {
+  const performLockSave = async (): Promise<InitialSyncIntent | null> => {
+    try {
+      if (typeof userId !== "string" || !UUID_REGEX.test(userId) ||
+          typeof fencingToken !== "string" || !UUID_REGEX.test(fencingToken)) {
+        return null;
+      }
+
+      const intent = loadInitialSyncIntent();
+      if (!intent) {
+        return null;
+      }
+
+      if (!intent.snapshot) {
+        return null;
+      }
+
+      if (intent.expectedBatchCount === null || intent.expectedBatchCount !== intent.batches.length) {
+        return null;
+      }
+
+      if (!areBatchesEqual(intent.snapshot.batches, intent.batches)) {
+        return null;
+      }
+
+      if (intent.status === "completed") {
+        return null;
+      }
+
+      if (intent.userId !== null && intent.userId !== userId) {
+        return null;
+      }
+
+      const targetUserId = intent.userId === null ? userId : intent.userId;
+
+      const updatedIntent: InitialSyncIntent = {
+        ...intent,
+        userId: targetUserId,
+        fencingToken,
+        status: "in_progress",
+      };
+
+      localStorage.setItem(INTENT_STORAGE_KEY, JSON.stringify(updatedIntent));
+
+      const verified = loadInitialSyncIntent();
+      if (!verified ||
+          verified.userId !== targetUserId ||
+          verified.fencingToken !== fencingToken ||
+          verified.status !== "in_progress" ||
+          verified.expectedBatchCount !== intent.expectedBatchCount ||
+          !verified.snapshot) {
+        return null;
+      }
+
+      return verified;
+    } catch {
+      return null;
+    }
+  };
+
+  if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
+    return null;
+  }
+
+  try {
+    return await navigator.locks.request(
+      "versik_intent_lock",
+      { mode: "exclusive" },
+      async () => {
+        return await performLockSave();
       }
     );
   } catch {
