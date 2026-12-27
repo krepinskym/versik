@@ -1,6 +1,6 @@
 import { supabase, isSupabaseConfigured } from "@/integrations/supabase/client";
 import { Verse, UserProfile } from "@/types/versik";
-import { InitialSyncSnapshot } from "@/services/storage";
+import type { InitialSyncSnapshot } from "@/services/storage";
 
 const HEX_64_REGEX = /^[0-9a-f]{64}$/;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[4][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -24,8 +24,66 @@ export async function transferInitialSyncSnapshot(
     return false;
   }
 
-  if (snapshot.batches.length !== snapshot.expectedBatchCount && (snapshot as any).expectedBatchCount !== undefined) {
-    // If expectedBatchCount is present on snapshot, validate it
+  if (snapshot.verses.length === 0 && snapshot.batches.length !== 0) {
+    return false;
+  }
+
+  if (snapshot.verses.length !== 0 && snapshot.batches.length === 0) {
+    return false;
+  }
+
+  const verseMap = new Map<string, Verse>();
+  for (const v of snapshot.verses) {
+    if (!v || typeof v !== "object" || typeof v.id !== "string" || !v.id.trim()) {
+      return false;
+    }
+    const trimmedId = v.id.trim();
+    if (verseMap.has(trimmedId)) {
+      return false;
+    }
+    verseMap.set(trimmedId, v);
+  }
+
+  const seenBatchIds = new Set<string>();
+  const globalSeenVerseIds = new Set<string>();
+
+  for (const batch of snapshot.batches) {
+    if (!batch || typeof batch !== "object") {
+      return false;
+    }
+    if (typeof batch.batchId !== "string" || !UUID_REGEX.test(batch.batchId)) {
+      return false;
+    }
+    const batchId = batch.batchId;
+    if (seenBatchIds.has(batchId)) {
+      return false;
+    }
+    seenBatchIds.add(batchId);
+
+    if (!Array.isArray(batch.verseIds)) {
+      return false;
+    }
+    if (batch.verseIds.length < 1 || batch.verseIds.length > 100) {
+      return false;
+    }
+
+    for (const vid of batch.verseIds) {
+      if (typeof vid !== "string" || !vid.trim()) {
+        return false;
+      }
+      const trimmedVid = vid.trim();
+      if (!verseMap.has(trimmedVid)) {
+        return false;
+      }
+      if (globalSeenVerseIds.has(trimmedVid)) {
+        return false;
+      }
+      globalSeenVerseIds.add(trimmedVid);
+    }
+  }
+
+  if (globalSeenVerseIds.size !== snapshot.verses.length) {
+    return false;
   }
 
   const profileOk = await secureSyncProfile(fencingToken, snapshot.profile);
@@ -33,24 +91,10 @@ export async function transferInitialSyncSnapshot(
     return false;
   }
 
-  const verseMap = new Map<string, Verse>();
-  for (const v of snapshot.verses) {
-    if (v && typeof v.id === "string") {
-      verseMap.set(v.id, v);
-    }
-  }
-
   for (const batch of snapshot.batches) {
-    if (!batch || typeof batch.batchId !== "string" || !UUID_REGEX.test(batch.batchId)) {
-      return false;
-    }
-    if (!Array.isArray(batch.verseIds) || batch.verseIds.length < 1 || batch.verseIds.length > 100) {
-      return false;
-    }
-
     const batchVerses: Verse[] = [];
     for (const vid of batch.verseIds) {
-      const verse = verseMap.get(vid);
+      const verse = verseMap.get(vid.trim());
       if (!verse) {
         return false;
       }
@@ -58,7 +102,7 @@ export async function transferInitialSyncSnapshot(
     }
 
     const insertedCount = await secureBatchInsertUserVerses(fencingToken, batch.batchId, batchVerses);
-    if (insertedCount === null) {
+    if (insertedCount === null || typeof insertedCount !== "number" || !Number.isInteger(insertedCount) || insertedCount < 0) {
       return false;
     }
   }
