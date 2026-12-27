@@ -660,6 +660,132 @@ export async function flushPersistenceQueue(): Promise<void> {
 }
 
 /**
+ * Safely replaces local state with FIFO queue, Web Locks, and baseline OCC verification.
+ */
+export function replaceLocalStateSafe(
+  newState: VersikState,
+  session: PersistenceSession,
+  expectedBaseline: string | null
+): Promise<PersistenceSaveResult> {
+  const capturedGeneration = session.getGeneration();
+
+  const task = async (): Promise<PersistenceSaveResult> => {
+    const fail = (status: PersistenceSaveResultStatus): PersistenceSaveResult => {
+      session.block();
+      return { status };
+    };
+
+    if (session.getGeneration() !== capturedGeneration) {
+      return { status: "stale" };
+    }
+
+    if (session.isBlocked()) {
+      return fail("error");
+    }
+
+    if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
+      return fail("no_web_locks");
+    }
+
+    if (session.getState() === "error") {
+      return fail("error");
+    }
+
+    let newJson: string;
+    try {
+      newJson = JSON.stringify({ ...newState, version: CURRENT_VERSION });
+    } catch {
+      return fail("error");
+    }
+
+    try {
+      return await navigator.locks.request(
+        "versik_state_write",
+        { mode: "exclusive" },
+        async () => {
+          if (session.getGeneration() !== capturedGeneration) {
+            return { status: "stale" };
+          }
+
+          if (session.isBlocked()) {
+            return fail("error");
+          }
+
+          let currentJson: string | null = null;
+          try {
+            currentJson = localStorage.getItem(STORAGE_KEY);
+          } catch {
+            return fail("error");
+          }
+
+          const sessionLastJson = session.getLastConfirmedJson();
+
+          if (expectedBaseline === null) {
+            if (currentJson !== null || sessionLastJson !== null) {
+              return { status: "conflict" };
+            }
+          } else {
+            if (currentJson !== expectedBaseline || sessionLastJson !== expectedBaseline) {
+              return { status: "conflict" };
+            }
+          }
+
+          try {
+            localStorage.setItem(STORAGE_KEY, newJson);
+          } catch (err) {
+            let verifyJson: string | null = null;
+            try {
+              verifyJson = localStorage.getItem(STORAGE_KEY);
+            } catch {
+              return fail("error");
+            }
+
+            if (verifyJson === newJson) {
+              session.setLastConfirmedJson(newJson);
+              return { status: "success" };
+            }
+
+            if (verifyJson === expectedBaseline || (expectedBaseline === null && verifyJson === null)) {
+              return fail("error");
+            }
+
+            return { status: "conflict" };
+          }
+
+          let verifyJson: string | null = null;
+          try {
+            verifyJson = localStorage.getItem(STORAGE_KEY);
+          } catch {
+            return fail("error");
+          }
+
+          if (verifyJson !== newJson) {
+            if (verifyJson === expectedBaseline || (expectedBaseline === null && verifyJson === null)) {
+              return fail("error");
+            }
+            return { status: "conflict" };
+          }
+
+          session.setLastConfirmedJson(newJson);
+          return { status: "success" };
+        }
+      );
+    } catch {
+      return fail("error");
+    }
+  };
+
+  const promise = queueTail.then(
+    () => task(),
+    () => task()
+  );
+
+  queueTail = promise.catch(() => {});
+
+  return promise;
+}
+
+/**
  * Safely saves state with FIFO queue, Web Locks, and OCC.
  */
 export function saveLocalStateSafe(
