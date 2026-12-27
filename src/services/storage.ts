@@ -188,16 +188,16 @@ function sanitizeVerseItem(item: unknown): Verse {
   }
 
   return {
-    id: v.id.trim(),
-    reference: v.reference.trim(),
-    text: v.text.trim(),
-    translation: v.translation.trim(),
-    category: v.category.trim(),
+    id: v.id,
+    reference: v.reference,
+    text: v.text,
+    translation: v.translation,
+    category: v.category,
     masteryLevel: v.masteryLevel,
     correctCount: v.correctCount,
     mistakesCount: v.mistakesCount,
     lastPracticedAt: v.lastPracticedAt,
-    createdAt: v.createdAt,
+    ...(v.createdAt !== undefined ? { createdAt: v.createdAt } : {}),
   };
 }
 
@@ -631,6 +631,15 @@ export function loadLocalStateWithSession(storageKey: string = STORAGE_KEY): Loc
       const session = createPersistenceSession(storageKey, raw, "error");
       session.block();
       return { state: fallbackState, session, status: "error" };
+    }
+
+    const allowedRootKeys = new Set(["version", "profile", "verses", "outbox"]);
+    for (const rootKey of Object.keys(parsed)) {
+      if (!allowedRootKeys.has(rootKey)) {
+        const session = createPersistenceSession(storageKey, raw, "error");
+        session.block();
+        return { state: fallbackState, session, status: "error" };
+      }
     }
 
     const profile = sanitizeProfile(parsed.profile);
