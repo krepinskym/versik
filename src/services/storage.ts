@@ -1,4 +1,49 @@
 /**
+ * Calculates updated streak based on last active date and current date (local timezone).
+ */
+export function calculateUpdatedStreak(
+  streak: number,
+  maxStreak: number,
+  lastActiveDate: string | null,
+  timestampIso?: string
+): { newStreak: number; newMaxStreak: number; todayStr: string } {
+  const targetDate = timestampIso ? new Date(timestampIso) : new Date();
+  const year = targetDate.getFullYear();
+  const month = String(targetDate.getMonth() + 1).padStart(2, "0");
+  const day = String(targetDate.getDate()).padStart(2, "0");
+  const todayStr = `${year}-${month}-${day}`;
+
+  if (!lastActiveDate || !DATE_REGEX.test(lastActiveDate)) {
+    const newStreak = 1;
+    const newMaxStreak = Math.max(maxStreak, newStreak);
+    return { newStreak, newMaxStreak, todayStr };
+  }
+
+  if (lastActiveDate === todayStr) {
+    const newMaxStreak = Math.max(maxStreak, streak);
+    return { newStreak: streak, newMaxStreak, todayStr };
+  }
+
+  // Parse lastActiveDate in local time
+  const [lYear, lMonth, lDay] = lastActiveDate.split("-").map(Number);
+  const lastDateObj = new Date(lYear, lMonth - 1, lDay);
+  const currentDateObj = new Date(year, targetDate.getMonth(), targetDate.getDate());
+
+  const diffTime = currentDateObj.getTime() - lastDateObj.getTime();
+  const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
+
+  let newStreak = streak;
+  if (diffDays === 1) {
+    newStreak = streak + 1;
+  } else {
+    newStreak = 1;
+  }
+
+  const newMaxStreak = Math.max(maxStreak, newStreak);
+  return { newStreak, newMaxStreak, todayStr };
+}
+
+/**
  * Asynchronously initializes local state, performing version 2 -> 3 migration securely under Web Lock "versik_state_write".
  */
 export async function initializeLocalStateSafeAsync(storageKey: string = STORAGE_KEY): Promise<LocalStateLoadResult> {
