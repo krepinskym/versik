@@ -5,10 +5,10 @@ import { loadInitialSyncIntent, createInitialSyncIntent } from "@/services/stora
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { User, LogOut, Mail, Lock, Eye, EyeOff, Sparkles, Heart, Zap, Flame, ShieldAlert, CheckCircle2 } from "lucide-react";
+import { User, LogOut, Mail, Lock, Eye, EyeOff, Sparkles, Heart, Zap, Flame, ShieldAlert, CheckCircle2, Download } from "lucide-react";
 
 export function ProfileScreen() {
-  const { user, authLoading, signOut, profile, refreshProfile, prepareInitialSyncSnapshot } = useVersik();
+  const { user, authLoading, signOut, profile, refreshProfile, prepareInitialSyncSnapshot, exportJsonBackup } = useVersik();
 
   // Auth form state
   const [isSignUp, setIsSignUp] = useState(false);
@@ -39,6 +39,36 @@ export function ProfileScreen() {
       return "Příliš mnoho pokusů. Zkuste to prosím za chvíli.";
     }
     return message;
+  };
+
+  const handleDownloadJsonBackup = () => {
+    setErrorMessage(null);
+    setInfoMessage(null);
+    try {
+      const jsonString = exportJsonBackup();
+      const blob = new Blob([jsonString], { type: "application/json;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+
+      const now = new Date();
+      const yyyy = now.getFullYear();
+      const mm = String(now.getMonth() + 1).padStart(2, "0");
+      const dd = String(now.getDate()).padStart(2, "0");
+      const hh = String(now.getHours()).padStart(2, "0");
+      const min = String(now.getMinutes()).padStart(2, "0");
+      const filename = `versik-zaloha-${yyyy}-${mm}-${dd}-${hh}-${min}.json`;
+
+      link.setAttribute("href", url);
+      link.setAttribute("download", filename);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      setInfoMessage("JSON záloha byla úspěšně stažena do zařízení.");
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Nepodařilo se vyexportovat JSON zálohu dat.");
+    }
   };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -371,6 +401,42 @@ export function ProfileScreen() {
           </CardFooter>
         </Card>
       )}
+
+      {/* Data Backup Section (Available to both logged in and logged out users) */}
+      <Card className="border-slate-200 shadow-sm rounded-3xl overflow-hidden">
+        <CardHeader className="p-6 pb-2">
+          <CardTitle className="text-xl font-bold text-slate-800 flex items-center gap-2">
+            <Download className="w-5 h-5 text-emerald-600" />
+            Záloha dat
+          </CardTitle>
+          <CardDescription>
+            Stáhněte si kompletní JSON zálohu vašich veršů, profilu a synchronizační fronty.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="p-6 pt-4 space-y-4">
+          {errorMessage && (
+            <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-2xl text-sm flex items-start gap-3">
+              <ShieldAlert className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
+              <span>{errorMessage}</span>
+            </div>
+          )}
+
+          {infoMessage && (
+            <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 px-4 py-3 rounded-2xl text-sm flex items-start gap-3">
+              <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0 mt-0.5" />
+              <span>{infoMessage}</span>
+            </div>
+          )}
+
+          <Button
+            onClick={handleDownloadJsonBackup}
+            className="w-full h-12 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-bold shadow-[0_4px_0_0_#0f766e] transform active:translate-y-1 transition flex items-center justify-center gap-2"
+          >
+            <Download className="w-5 h-5" />
+            Stáhnout JSON zálohu
+          </Button>
+        </CardContent>
+      </Card>
     </div>
   );
 }
