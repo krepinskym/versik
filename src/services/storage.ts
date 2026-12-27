@@ -540,6 +540,9 @@ export function createPersistenceSession(
   initialBaseline: string | null = null,
   initialState: PersistenceSessionState = "uninitialized"
 ): PersistenceSession {
+  if (typeof storageKey !== "string" || !storageKey.trim()) {
+    throw new TypeError("PersistenceSession requires a non-empty storageKey string");
+  }
   let sessionState: PersistenceSessionState = initialState;
   let lastConfirmedJson: string | null = initialBaseline;
   let blocked = false;
