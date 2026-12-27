@@ -1150,13 +1150,9 @@ export async function saveInitialSyncLock(
         return null;
       }
 
-      if (intent.fencingToken !== null) {
-        return null;
-      }
-
       const origSecret = intent.secret;
       const origUserId = intent.userId;
-      const origFencingToken = intent.fencingToken;
+      const origCreatedAt = intent.createdAt;
       const origExpectedBatchCount = intent.expectedBatchCount;
       const origBatches = intent.batches;
       const origSnapshotJson = JSON.stringify(intent.snapshot);
@@ -1174,6 +1170,7 @@ export async function saveInitialSyncLock(
 
       const verified = loadInitialSyncIntent();
       if (!verified ||
+          verified.createdAt !== origCreatedAt ||
           verified.secret !== origSecret ||
           verified.userId !== targetUserId ||
           verified.fencingToken !== fencingToken ||
