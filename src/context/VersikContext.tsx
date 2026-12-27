@@ -10,6 +10,7 @@ import {
   calculateUpdatedStreak,
   generateEventId,
   PersistenceSession,
+  PersistenceSaveResult,
   saveInitialSyncSnapshot,
   InitialSyncIntent,
   loadInitialSyncIntent,
@@ -66,11 +67,11 @@ export interface VersikContextValue {
   // Snapshot
   prepareLocalStateSnapshot: () => Promise<
     | { status: "success"; state: VersikState }
-    | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" }
+    | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" | "stale" }
   >;
   prepareInitialSyncSnapshot: () => Promise<
     | { status: "success"; intent: InitialSyncIntent }
-    | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" | "snapshot_unavailable" }
+    | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" | "stale" | "snapshot_unavailable" }
   >;
 }
 
@@ -520,12 +521,16 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const sequenceId = ++saveSequenceRef.current;
 
     saveLocalStateSafe(state, sessionRef.current).then((result) => {
-      if (result.status !== "success") {
-        saveDisabledRef.current = true;
-      }
-
       if (sequenceId !== saveSequenceRef.current) {
         return;
+      }
+
+      if (result.status === "stale") {
+        return;
+      }
+
+      if (result.status !== "success") {
+        saveDisabledRef.current = true;
       }
 
       if (result.status === "success") {
@@ -540,7 +545,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const prepareLocalStateSnapshot = useCallback(async (): Promise<
     | { status: "success"; state: VersikState }
-    | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" }
+    | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" | "stale" }
   > => {
     if (saveDisabledRef.current || sessionRef.current.isBlocked() || sessionRef.current.getState() === "error") {
       return { status: "blocked" };
@@ -568,11 +573,15 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return { status: "error" };
       }
 
-      let res: { status: "success" | "conflict" | "error" | "no_web_locks" };
+      let res: PersistenceSaveResult;
       try {
         res = await saveLocalStateSafe(clonedState, sessionRef.current);
       } catch {
         return { status: "error" };
+      }
+
+      if (res.status === "stale") {
+        return { status: "stale" };
       }
 
       if (res.status !== "success") {
@@ -596,7 +605,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const prepareInitialSyncSnapshot = useCallback(async (): Promise<
     | { status: "success"; intent: InitialSyncIntent }
-    | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" | "snapshot_unavailable" }
+    | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" | "stale" | "snapshot_unavailable" }
   > => {
     try {
       const localResult = await prepareLocalStateSnapshot();
