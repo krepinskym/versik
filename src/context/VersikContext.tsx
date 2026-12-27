@@ -15,7 +15,7 @@ import {
   loadInitialSyncIntent,
   saveInitialSyncLock,
 } from "@/services/storage";
-import { acquireInitialSyncLock } from "@/services/supabaseSync";
+import { acquireInitialSyncLock, resumeInitialSyncLock } from "@/services/supabaseSync";
 
 export interface NewVerseInput {
   reference: string;
@@ -229,6 +229,72 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               setSyncStatus("synced");
             } else if (intent.status === "in_progress") {
               setSyncStatus("syncing");
+              if (
+                intent.fencingToken !== null &&
+                intent.secret !== null &&
+                intent.snapshot !== null &&
+                intent.expectedBatchCount !== null
+              ) {
+                if (authUserIdRef.current === authUser.id) {
+                  const returnedToken = await resumeInitialSyncLock(
+                    intent.fencingToken,
+                    intent.secret,
+                    intent.expectedBatchCount
+                  );
+
+                  if (authUserIdRef.current !== authUser.id) {
+                    resolvePromise();
+                    return;
+                  }
+
+                  if (returnedToken === null) {
+                    setSyncStatus("error");
+                  } else {
+                    const savedIntent = await saveInitialSyncLock(authUser.id, returnedToken);
+
+                    if (authUserIdRef.current !== authUser.id) {
+                      resolvePromise();
+                      return;
+                    }
+
+                    let isSuccess = false;
+                    if (
+                      savedIntent !== null &&
+                      savedIntent.userId === authUser.id &&
+                      savedIntent.fencingToken === returnedToken &&
+                      savedIntent.status === "in_progress" &&
+                      savedIntent.snapshot !== null &&
+                      savedIntent.expectedBatchCount === savedIntent.batches.length &&
+                      areBatchesEqual(savedIntent.snapshot.batches, savedIntent.batches)
+                    ) {
+                      isSuccess = true;
+                    } else {
+                      const fallbackIntent = loadInitialSyncIntent();
+                      if (authUserIdRef.current !== authUser.id) {
+                        resolvePromise();
+                        return;
+                      }
+                      if (
+                        fallbackIntent !== null &&
+                        fallbackIntent.userId === authUser.id &&
+                        fallbackIntent.fencingToken === returnedToken &&
+                        fallbackIntent.status === "in_progress" &&
+                        fallbackIntent.snapshot !== null &&
+                        fallbackIntent.expectedBatchCount === fallbackIntent.batches.length &&
+                        areBatchesEqual(fallbackIntent.snapshot.batches, fallbackIntent.batches)
+                      ) {
+                        isSuccess = true;
+                      }
+                    }
+
+                    if (!isSuccess) {
+                      setSyncStatus("error");
+                    }
+                  }
+                }
+              } else {
+                setSyncStatus("error");
+              }
             } else if (intent.status === "pending") {
               setSyncStatus("syncing");
               if (authUserIdRef.current === authUser.id) {
