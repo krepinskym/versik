@@ -106,6 +106,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const saveSequenceRef = useRef(0);
   const saveDisabledRef = useRef(initialData.status === "error");
+  const isHydratingRef = useRef(false);
   const profileLoadingMapRef = useRef<Map<string, Promise<void>>>(new Map());
   const authUserIdRef = useRef<string | null>(null);
 
