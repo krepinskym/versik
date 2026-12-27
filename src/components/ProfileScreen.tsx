@@ -26,6 +26,7 @@ export function ProfileScreen() {
   const [importValidationError, setImportValidationError] = useState<string | null>(null);
   const [validatedRestoreState, setValidatedRestoreState] = useState<VersikState | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileReadGenerationRef = useRef(0);
 
   // Translate Supabase error messages to friendly Czech
   const translateAuthError = (message: string): string => {
@@ -85,21 +86,32 @@ export function ProfileScreen() {
     }
 
     const file = files[0];
+    const currentGeneration = ++fileReadGenerationRef.current;
+
     setSelectedFileName(file.name);
     setImportValidationError(null);
     setValidatedRestoreState(null);
 
     const reader = new FileReader();
     reader.onload = (event) => {
+      if (fileReadGenerationRef.current !== currentGeneration) {
+        return;
+      }
       try {
         const content = event.target?.result as string;
         if (!content) {
           throw new Error("Soubor je prázdný.");
         }
         const validated = validateImportedJsonState(content);
+        if (fileReadGenerationRef.current !== currentGeneration) {
+          return;
+        }
         setValidatedRestoreState(validated);
         setImportValidationError(null);
       } catch (err: any) {
+        if (fileReadGenerationRef.current !== currentGeneration) {
+          return;
+        }
         setValidatedRestoreState(null);
         let errorMsg = err?.message || "Neplatný formát JSON souboru.";
         if (errorMsg.includes("Unexpected token") || errorMsg.includes("JSON syntax")) {
@@ -115,13 +127,26 @@ export function ProfileScreen() {
       }
     };
     reader.onerror = () => {
+      if (fileReadGenerationRef.current !== currentGeneration) {
+        return;
+      }
       setValidatedRestoreState(null);
       setImportValidationError("Nepodařilo se přečíst vybraný soubor.");
     };
-    reader.readAsText(file);
+
+    try {
+      reader.readAsText(file);
+    } catch (err: any) {
+      if (fileReadGenerationRef.current !== currentGeneration) {
+        return;
+      }
+      setValidatedRestoreState(null);
+      setImportValidationError("Nepodařilo se spustit čtení vybraného souboru.");
+    }
   };
 
   const handleClearSelectedFile = () => {
+    fileReadGenerationRef.current++;
     setSelectedFileName(null);
     setImportValidationError(null);
     setValidatedRestoreState(null);
