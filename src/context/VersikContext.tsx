@@ -560,17 +560,26 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     | { status: "success"; state: VersikState }
     | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" | "stale" }
   > => {
+    if (isHydratingRef.current) {
+      return { status: "blocked" };
+    }
     if (saveDisabledRef.current || sessionRef.current.isBlocked() || sessionRef.current.getState() === "error") {
       return { status: "blocked" };
     }
 
     for (let attempt = 0; attempt < 5; attempt++) {
+      if (isHydratingRef.current) {
+        return { status: "blocked" };
+      }
       if (saveDisabledRef.current || sessionRef.current.isBlocked()) {
         return { status: "blocked" };
       }
 
       await flushPersistenceQueue();
 
+      if (isHydratingRef.current) {
+        return { status: "blocked" };
+      }
       if (saveDisabledRef.current || sessionRef.current.isBlocked()) {
         return { status: "blocked" };
       }
@@ -586,11 +595,19 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return { status: "error" };
       }
 
+      if (isHydratingRef.current) {
+        return { status: "blocked" };
+      }
+
       let res: PersistenceSaveResult;
       try {
         res = await saveLocalStateSafe(clonedState, sessionRef.current);
       } catch {
         return { status: "error" };
+      }
+
+      if (isHydratingRef.current) {
+        return { status: "blocked" };
       }
 
       if (res.status === "stale") {
@@ -620,13 +637,26 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     | { status: "success"; intent: InitialSyncIntent }
     | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" | "stale" | "snapshot_unavailable" }
   > => {
+    if (isHydratingRef.current) {
+      return { status: "blocked" };
+    }
     try {
       const localResult = await prepareLocalStateSnapshot();
+      if (isHydratingRef.current) {
+        return { status: "blocked" };
+      }
       if (localResult.status !== "success") {
         return localResult;
       }
 
+      if (isHydratingRef.current) {
+        return { status: "blocked" };
+      }
+
       const intent = await saveInitialSyncSnapshot(localResult.state);
+      if (isHydratingRef.current) {
+        return { status: "blocked" };
+      }
       if (intent === null) {
         return { status: "snapshot_unavailable" };
       }
