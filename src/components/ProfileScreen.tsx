@@ -39,6 +39,7 @@ export function ProfileScreen() {
   const [restoreLoading, setRestoreLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fileReadGenerationRef = useRef(0);
+  const restoreInProgressRef = useRef(false);
 
   // Translate Supabase error messages to friendly Czech
   const translateAuthError = (message: string): string => {
@@ -158,6 +159,9 @@ export function ProfileScreen() {
   };
 
   const handleClearSelectedFile = () => {
+    if (restoreInProgressRef.current) {
+      return;
+    }
     fileReadGenerationRef.current++;
     setSelectedFileName(null);
     setImportValidationError(null);
@@ -170,10 +174,14 @@ export function ProfileScreen() {
   };
 
   const handleExecuteRestore = async () => {
+    if (restoreInProgressRef.current) {
+      return;
+    }
     if (!validatedRestoreState) {
       return;
     }
 
+    restoreInProgressRef.current = true;
     setRestoreLoading(true);
     setErrorMessage(null);
     setInfoMessage(null);
@@ -209,6 +217,7 @@ export function ProfileScreen() {
       setErrorMessage(err?.message || "Při obnově dat došlo k chybě.");
       setIsConfirmDialogOpen(false);
     } finally {
+      restoreInProgressRef.current = false;
       setRestoreLoading(false);
     }
   };
@@ -691,7 +700,15 @@ export function ProfileScreen() {
       </Card>
 
       {/* Confirmation Dialog for Restore */}
-      <AlertDialog open={isConfirmDialogOpen} onOpenChange={setIsConfirmDialogOpen}>
+      <AlertDialog
+        open={isConfirmDialogOpen}
+        onOpenChange={(open) => {
+          if (!open && restoreInProgressRef.current) {
+            return;
+          }
+          setIsConfirmDialogOpen(open);
+        }}
+      >
         <AlertDialogContent className="rounded-3xl border-slate-200 max-w-lg">
           <AlertDialogHeader>
             <AlertDialogTitle className="text-xl font-bold text-slate-800">
