@@ -1209,9 +1209,8 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     saveSequenceRef.current += 1;
 
     try {
-      sessionRef.current.invalidatePendingWrites();
-
       const lockResult = await runWithInitialSyncRestoreLock(async () => {
+        sessionRef.current.invalidatePendingWrites();
         await flushPersistenceQueue();
 
         if (
