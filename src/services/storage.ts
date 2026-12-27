@@ -5,7 +5,7 @@ const STORAGE_KEY = "versik_app_state_v1";
 const INTENT_STORAGE_KEY = "versik_initial_sync_v1";
 export const CURRENT_VERSION = 3;
 
-export type PersistenceSaveResultStatus = "success" | "conflict" | "error" | "no_web_locks";
+export type PersistenceSaveResultStatus = "success" | "conflict" | "error" | "no_web_locks" | "stale";
 
 export interface PersistenceSaveResult {
   status: PersistenceSaveResultStatus;
@@ -19,6 +19,8 @@ export interface PersistenceSession {
   setLastConfirmedJson(json: string | null): void;
   isBlocked(): boolean;
   block(): void;
+  invalidatePendingWrites(): void;
+  getGeneration(): number;
 }
 
 export interface LocalStateLoadResult {
@@ -539,6 +541,7 @@ export function createPersistenceSession(
   let sessionState: PersistenceSessionState = initialState;
   let lastConfirmedJson: string | null = initialBaseline;
   let blocked = false;
+  let generation = 0;
 
   const init = () => {
     if (sessionState !== "uninitialized") return;
@@ -575,6 +578,13 @@ export function createPersistenceSession(
     },
     block() {
       blocked = true;
+    },
+    invalidatePendingWrites() {
+      generation++;
+    },
+    getGeneration() {
+      init();
+      return generation;
     },
   };
 }
@@ -656,11 +666,17 @@ export function saveLocalStateSafe(
   state: VersikState,
   session: PersistenceSession
 ): Promise<PersistenceSaveResult> {
+  const capturedGeneration = session.getGeneration();
+
   const task = async (): Promise<PersistenceSaveResult> => {
     const fail = (status: PersistenceSaveResultStatus): PersistenceSaveResult => {
       session.block();
       return { status };
     };
+
+    if (session.getGeneration() !== capturedGeneration) {
+      return { status: "stale" };
+    }
 
     if (session.isBlocked()) {
       return fail("error");
@@ -686,6 +702,10 @@ export function saveLocalStateSafe(
         "versik_state_write",
         { mode: "exclusive" },
         async () => {
+          if (session.getGeneration() !== capturedGeneration) {
+            return { status: "stale" };
+          }
+
           if (session.isBlocked()) {
             return fail("error");
           }
