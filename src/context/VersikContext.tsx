@@ -19,6 +19,7 @@ import {
   loadInitialSyncIntent,
   saveInitialSyncLock,
   markInitialSyncCompleted,
+  runWithInitialSyncRestoreLock,
 } from "@/services/storage";
 import { acquireInitialSyncLock, resumeInitialSyncLock, transferInitialSyncSnapshot, completeInitialSync } from "@/services/supabaseSync";
 
