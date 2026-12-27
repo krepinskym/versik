@@ -12,7 +12,10 @@ import {
   PersistenceSession,
   saveInitialSyncSnapshot,
   InitialSyncIntent,
+  loadInitialSyncIntent,
+  saveInitialSyncLock,
 } from "@/services/storage";
+import { acquireInitialSyncLock } from "@/services/supabaseSync";
 
 export interface NewVerseInput {
   reference: string;
@@ -71,6 +74,18 @@ export interface VersikContextValue {
 }
 
 const VersikContext = createContext<VersikContextValue | undefined>(undefined);
+
+function areBatchesEqual(b1: { batchId: string; verseIds: string[] }[], b2: { batchId: string; verseIds: string[] }[]): boolean {
+  if (b1.length !== b2.length) return false;
+  for (let i = 0; i < b1.length; i++) {
+    if (b1[i].batchId !== b2[i].batchId) return false;
+    if (b1[i].verseIds.length !== b2[i].verseIds.length) return false;
+    for (let j = 0; j < b1[i].verseIds.length; j++) {
+      if (b1[i].verseIds[j] !== b2[i].verseIds[j]) return false;
+    }
+  }
+  return true;
+}
 
 export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [initialData] = useState(() => loadLocalStateWithSession());
@@ -188,6 +203,27 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setSyncStatus("error");
         } else {
           setSyncStatus("synced");
+
+          // Evaluate and initiate initial sync if eligible
+          const intent = loadInitialSyncIntent();
+          if (intent && intent.snapshot && intent.expectedBatchCount === intent.batches.length && areBatchesEqual(intent.snapshot.batches, intent.batches)) {
+            if (intent.status === "pending") {
+              if (intent.userId === null || intent.userId === authUser.id) {
+                if (authUserIdRef.current === authUser.id) {
+                  const fencingToken = await acquireInitialSyncLock(intent.secret, intent.expectedBatchCount);
+                  
+                  if (authUserIdRef.current === authUser.id && fencingToken !== null) {
+                    const savedIntent = await saveInitialSyncLock(authUser.id, fencingToken);
+                    if (savedIntent === null || savedIntent.userId !== authUser.id || savedIntent.fencingToken !== fencingToken || savedIntent.status !== "in_progress") {
+                      setSyncStatus("error");
+                    }
+                  } else if (fencingToken === null) {
+                    // acquireInitialSyncLock returned null, do not change intent, lock may still be active up to 60s
+                  }
+                }
+              }
+            }
+          }
         }
         resolvePromise();
       } catch (err) {
