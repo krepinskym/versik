@@ -63,7 +63,7 @@ export function ProfileScreen() {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 
       setInfoMessage("JSON záloha byla úspěšně stažena do zařízení.");
     } catch (err: any) {
