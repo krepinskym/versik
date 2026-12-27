@@ -5,6 +5,39 @@ const HEX_64_REGEX = /^[0-9a-f]{64}$/;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[4][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 /**
+ * Send heartbeat to initial sync lock via Supabase RPC
+ */
+export async function heartbeatInitialSyncLock(fencingToken: string): Promise<boolean> {
+  if (!isSupabaseConfigured) {
+    return false;
+  }
+
+  if (typeof fencingToken !== "string" || !UUID_REGEX.test(fencingToken)) {
+    return false;
+  }
+
+  try {
+    const { data, error } = await supabase.rpc("heartbeat_initial_sync_lock", {
+      p_token: fencingToken,
+    });
+
+    if (error) {
+      console.warn("[SupabaseSync] heartbeat_initial_sync_lock RPC error:", error.message);
+      return false;
+    }
+
+    if (data === true) {
+      return true;
+    }
+
+    return false;
+  } catch (err) {
+    console.warn("[SupabaseSync] heartbeat_initial_sync_lock exception:", err);
+    return false;
+  }
+}
+
+/**
  * Acquire initial sync lock via Supabase RPC
  */
 export async function acquireInitialSyncLock(
