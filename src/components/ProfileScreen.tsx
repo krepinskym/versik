@@ -7,9 +7,19 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { User, LogOut, Mail, Lock, Eye, EyeOff, Sparkles, Heart, Zap, Flame, ShieldAlert, CheckCircle2, Download, Upload, FileText, X, AlertCircle } from "lucide-react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 export function ProfileScreen() {
-  const { user, authLoading, signOut, profile, refreshProfile, prepareInitialSyncSnapshot, exportJsonBackup } = useVersik();
+  const { user, authLoading, signOut, profile, refreshProfile, prepareInitialSyncSnapshot, exportJsonBackup, restoreFromJson } = useVersik();
 
   // Auth form state
   const [isSignUp, setIsSignUp] = useState(false);
@@ -25,6 +35,8 @@ export function ProfileScreen() {
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
   const [importValidationError, setImportValidationError] = useState<string | null>(null);
   const [validatedRestoreState, setValidatedRestoreState] = useState<VersikState | null>(null);
+  const [isConfirmDialogOpen, setIsConfirmDialogOpen] = useState(false);
+  const [restoreLoading, setRestoreLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fileReadGenerationRef = useRef(0);
 
@@ -150,8 +162,54 @@ export function ProfileScreen() {
     setSelectedFileName(null);
     setImportValidationError(null);
     setValidatedRestoreState(null);
+    setIsConfirmDialogOpen(false);
+    setRestoreLoading(false);
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
+    }
+  };
+
+  const handleExecuteRestore = async () => {
+    if (!validatedRestoreState) {
+      return;
+    }
+
+    setRestoreLoading(true);
+    setErrorMessage(null);
+    setInfoMessage(null);
+
+    try {
+      const jsonText = JSON.stringify(validatedRestoreState);
+      const result = await restoreFromJson(jsonText);
+
+      if (result.status === "success") {
+        setInfoMessage("Záloha dat byla úspěšně obnovena.");
+        setIsConfirmDialogOpen(false);
+        handleClearSelectedFile();
+      } else if (result.status === "invalid") {
+        setErrorMessage("Vybraná záloha již není platná.");
+        setIsConfirmDialogOpen(false);
+      } else if (result.status === "conflict") {
+        setErrorMessage("Došlo ke konfliktu s lokálními daty. Data nebyla přepsána.");
+        setIsConfirmDialogOpen(false);
+      } else if (result.status === "blocked") {
+        setErrorMessage("Obnova je dočasně blokována probíhající nebo nedokončenou registrací / počáteční synchronizací.");
+        setIsConfirmDialogOpen(false);
+      } else if (result.status === "no_web_locks") {
+        setErrorMessage("Prohlížeč nepodporuje potřebné bezpečnostní zamykání (Web Locks API).");
+        setIsConfirmDialogOpen(false);
+      } else if (result.status === "stale") {
+        setErrorMessage("Operace zastarala a data nebyla obnovena.");
+        setIsConfirmDialogOpen(false);
+      } else {
+        setErrorMessage("Při obnově dat došlo k neočekávané chybě.");
+        setIsConfirmDialogOpen(false);
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Při obnově dat došlo k chybě.");
+      setIsConfirmDialogOpen(false);
+    } finally {
+      setRestoreLoading(false);
     }
   };
 
@@ -578,48 +636,106 @@ export function ProfileScreen() {
               )}
 
               {validatedRestoreState && (
-                <div className="bg-emerald-50/60 border border-emerald-200 p-4 rounded-2xl space-y-4 animate-in fade-in-50">
-                  <div className="flex items-center gap-2 text-emerald-800 font-bold text-sm">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                    <span>Záloha je platná a připravená k náhledu</span>
+                <div className="space-y-4">
+                  <div className="bg-emerald-50/60 border border-emerald-200 p-4 rounded-2xl space-y-4 animate-in fade-in-50">
+                    <div className="flex items-center gap-2 text-emerald-800 font-bold text-sm">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                      <span>Záloha je platná a připravená k náhledu</span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
+                        <p className="text-[11px] font-bold text-slate-400 uppercase">Počet veršů</p>
+                        <p className="text-lg font-black text-slate-800 mt-0.5">{validatedRestoreState.verses.length}</p>
+                      </div>
+                      <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
+                        <p className="text-[11px] font-bold text-slate-400 uppercase">Celkové XP</p>
+                        <p className="text-lg font-black text-slate-800 mt-0.5">{validatedRestoreState.profile.xp}</p>
+                      </div>
+                      <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
+                        <p className="text-[11px] font-bold text-slate-400 uppercase">Srdce</p>
+                        <p className="text-lg font-black text-slate-800 mt-0.5">
+                          {validatedRestoreState.profile.hearts} / {validatedRestoreState.profile.maxHearts}
+                        </p>
+                      </div>
+                      <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
+                        <p className="text-[11px] font-bold text-slate-400 uppercase">Aktuální streak</p>
+                        <p className="text-lg font-black text-slate-800 mt-0.5">{validatedRestoreState.profile.streak} dní</p>
+                      </div>
+                      <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
+                        <p className="text-[11px] font-bold text-slate-400 uppercase">Události outboxu</p>
+                        <p className="text-lg font-black text-slate-800 mt-0.5">{validatedRestoreState.outbox.length}</p>
+                      </div>
+                      <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
+                        <p className="text-[11px] font-bold text-slate-400 uppercase">Čekající (pending)</p>
+                        <p className="text-lg font-black text-slate-800 mt-0.5">
+                          {validatedRestoreState.outbox.filter((e) => e.status === "pending").length}
+                        </p>
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                    <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
-                      <p className="text-[11px] font-bold text-slate-400 uppercase">Počet veršů</p>
-                      <p className="text-lg font-black text-slate-800 mt-0.5">{validatedRestoreState.verses.length}</p>
-                    </div>
-                    <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
-                      <p className="text-[11px] font-bold text-slate-400 uppercase">Celkové XP</p>
-                      <p className="text-lg font-black text-slate-800 mt-0.5">{validatedRestoreState.profile.xp}</p>
-                    </div>
-                    <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
-                      <p className="text-[11px] font-bold text-slate-400 uppercase">Srdce</p>
-                      <p className="text-lg font-black text-slate-800 mt-0.5">
-                        {validatedRestoreState.profile.hearts} / {validatedRestoreState.profile.maxHearts}
-                      </p>
-                    </div>
-                    <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
-                      <p className="text-[11px] font-bold text-slate-400 uppercase">Aktuální streak</p>
-                      <p className="text-lg font-black text-slate-800 mt-0.5">{validatedRestoreState.profile.streak} dní</p>
-                    </div>
-                    <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
-                      <p className="text-[11px] font-bold text-slate-400 uppercase">Události outboxu</p>
-                      <p className="text-lg font-black text-slate-800 mt-0.5">{validatedRestoreState.outbox.length}</p>
-                    </div>
-                    <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
-                      <p className="text-[11px] font-bold text-slate-400 uppercase">Čekající (pending)</p>
-                      <p className="text-lg font-black text-slate-800 mt-0.5">
-                        {validatedRestoreState.outbox.filter((e) => e.status === "pending").length}
-                      </p>
-                    </div>
-                  </div>
+                  <Button
+                    type="button"
+                    onClick={() => setIsConfirmDialogOpen(true)}
+                    className="w-full h-12 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-[0_4px_0_0_#047857] transform active:translate-y-1 transition flex items-center justify-center gap-2"
+                  >
+                    <Upload className="w-5 h-5" />
+                    Obnovit data ze zálohy
+                  </Button>
                 </div>
               )}
             </div>
           </div>
         </CardContent>
       </Card>
+
+      {/* Confirmation Dialog for Restore */}
+      <AlertDialog open={isConfirmDialogOpen} onOpenChange={setIsConfirmDialogOpen}>
+        <AlertDialogContent className="rounded-3xl border-slate-200 max-w-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-xl font-bold text-slate-800">
+              Opravdu chcete obnovit data ze zálohy?
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-slate-600 space-y-2 pt-2 text-sm leading-relaxed">
+              <span className="block">
+                Tato akce <strong>nahradí současná lokální data</strong> obsahem vybraného JSON souboru.
+              </span>
+              <span className="block">
+                Obnoven bude váš profil, verše a synchronizační fronta (outbox).
+              </span>
+              <span className="block text-amber-700 bg-amber-50 border border-amber-200 p-3 rounded-2xl">
+                Upozornění: Tato operace sama o sobě neprovádí synchronizaci ani zápis do Supabase. Pokračujte pouze tehdy, pokud jste si jisti, že chcete přepsat stávající lokální data.
+              </span>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="mt-4 gap-2 sm:gap-0">
+            <AlertDialogCancel
+              disabled={restoreLoading}
+              className="rounded-2xl border-slate-200 font-semibold h-11"
+            >
+              Zrušit
+            </AlertDialogCancel>
+            <AlertDialogAction
+              disabled={restoreLoading}
+              onClick={(e) => {
+                e.preventDefault();
+                handleExecuteRestore();
+              }}
+              className="rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold h-11 shadow-[0_3px_0_0_#047857]"
+            >
+              {restoreLoading ? (
+                <div className="flex items-center gap-2">
+                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                  <span>Obnovuji data...</span>
+                </div>
+              ) : (
+                "Obnovit data"
+              )}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
