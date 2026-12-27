@@ -1,11 +1,12 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
 import { useVersik } from "@/context/VersikContext";
 import { supabase } from "@/integrations/supabase/client";
-import { loadInitialSyncIntent, createInitialSyncIntent } from "@/services/storage";
+import { loadInitialSyncIntent, createInitialSyncIntent, validateImportedJsonState } from "@/services/storage";
+import { VersikState } from "@/types/versik";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { User, LogOut, Mail, Lock, Eye, EyeOff, Sparkles, Heart, Zap, Flame, ShieldAlert, CheckCircle2, Download } from "lucide-react";
+import { User, LogOut, Mail, Lock, Eye, EyeOff, Sparkles, Heart, Zap, Flame, ShieldAlert, CheckCircle2, Download, Upload, FileText, X, AlertCircle } from "lucide-react";
 
 export function ProfileScreen() {
   const { user, authLoading, signOut, profile, refreshProfile, prepareInitialSyncSnapshot, exportJsonBackup } = useVersik();
@@ -19,6 +20,12 @@ export function ProfileScreen() {
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+
+  // JSON Restore Preview state
+  const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
+  const [importValidationError, setImportValidationError] = useState<string | null>(null);
+  const [validatedRestoreState, setValidatedRestoreState] = useState<VersikState | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Translate Supabase error messages to friendly Czech
   const translateAuthError = (message: string): string => {
@@ -68,6 +75,58 @@ export function ProfileScreen() {
       setInfoMessage("JSON záloha byla úspěšně stažena do zařízení.");
     } catch (err: any) {
       setErrorMessage(err?.message || "Nepodařilo se vyexportovat JSON zálohu dat.");
+    }
+  };
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) {
+      return;
+    }
+
+    const file = files[0];
+    setSelectedFileName(file.name);
+    setImportValidationError(null);
+    setValidatedRestoreState(null);
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const content = event.target?.result as string;
+        if (!content) {
+          throw new Error("Soubor je prázdný.");
+        }
+        const validated = validateImportedJsonState(content);
+        setValidatedRestoreState(validated);
+        setImportValidationError(null);
+      } catch (err: any) {
+        setValidatedRestoreState(null);
+        let errorMsg = err?.message || "Neplatný formát JSON souboru.";
+        if (errorMsg.includes("Unexpected token") || errorMsg.includes("JSON syntax")) {
+          errorMsg = "Soubor neobsahuje platný JSON formát.";
+        } else if (errorMsg.includes("version")) {
+          errorMsg = "Nepodporovaná verze zálohy v souboru.";
+        } else if (errorMsg.includes("profile") || errorMsg.includes("verses") || errorMsg.includes("outbox")) {
+          errorMsg = "Struktura zálohy neodpovídá požadovanému formátu aplikace Veršík.";
+        } else {
+          errorMsg = `Chyba validace zálohy: ${errorMsg}`;
+        }
+        setImportValidationError(errorMsg);
+      }
+    };
+    reader.onerror = () => {
+      setValidatedRestoreState(null);
+      setImportValidationError("Nepodařilo se přečíst vybraný soubor.");
+    };
+    reader.readAsText(file);
+  };
+
+  const handleClearSelectedFile = () => {
+    setSelectedFileName(null);
+    setImportValidationError(null);
+    setValidatedRestoreState(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
     }
   };
 
@@ -410,10 +469,10 @@ export function ProfileScreen() {
             Záloha dat
           </CardTitle>
           <CardDescription>
-            Stáhněte si kompletní JSON zálohu vašich veršů, profilu a synchronizační fronty.
+            Stáhněte si kompletní JSON zálohu vašich veršů, profilu a synchronizační fronty, nebo obnovte data ze zálohy.
           </CardDescription>
         </CardHeader>
-        <CardContent className="p-6 pt-4 space-y-4">
+        <CardContent className="p-6 pt-4 space-y-6">
           {errorMessage && (
             <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-2xl text-sm flex items-start gap-3">
               <ShieldAlert className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
@@ -428,13 +487,112 @@ export function ProfileScreen() {
             </div>
           )}
 
-          <Button
-            onClick={handleDownloadJsonBackup}
-            className="w-full h-12 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-bold shadow-[0_4px_0_0_#0f766e] transform active:translate-y-1 transition flex items-center justify-center gap-2"
-          >
-            <Download className="w-5 h-5" />
-            Stáhnout JSON zálohu
-          </Button>
+          <div className="space-y-3">
+            <h3 className="text-sm font-bold text-slate-700 uppercase tracking-wider">Export zálohy</h3>
+            <Button
+              onClick={handleDownloadJsonBackup}
+              className="w-full h-12 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-bold shadow-[0_4px_0_0_#0f766e] transform active:translate-y-1 transition flex items-center justify-center gap-2"
+            >
+              <Download className="w-5 h-5" />
+              Stáhnout JSON zálohu
+            </Button>
+          </div>
+
+          <div className="border-t border-slate-100 pt-6 space-y-4">
+            <h3 className="text-sm font-bold text-slate-700 uppercase tracking-wider">Obnovení ze zálohy</h3>
+            <p className="text-xs text-slate-500">
+              Vyberte dříve stažený JSON soubor zálohy pro kontrolu a náhled jeho obsahu před případnou obnovou.
+            </p>
+
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center gap-3">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleFileSelect}
+                  className="hidden"
+                  id="json-backup-file-input"
+                />
+                <label
+                  htmlFor="json-backup-file-input"
+                  className="flex-1 flex items-center justify-center gap-2 h-12 px-4 rounded-2xl border-2 border-dashed border-slate-300 hover:border-emerald-500 bg-slate-50/50 hover:bg-emerald-50/30 text-slate-700 font-semibold cursor-pointer transition text-sm"
+                >
+                  <Upload className="w-5 h-5 text-emerald-600" />
+                  <span>{selectedFileName ? "Změnit JSON soubor" : "Vybrat JSON soubor zálohy"}</span>
+                </label>
+
+                {selectedFileName && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleClearSelectedFile}
+                    className="h-12 px-4 rounded-2xl border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50"
+                    title="Zrušit výběr"
+                  >
+                    <X className="w-5 h-5" />
+                  </Button>
+                )}
+              </div>
+
+              {selectedFileName && (
+                <div className="flex items-center gap-2 text-xs text-slate-600 bg-slate-50 px-3.5 py-2.5 rounded-xl border border-slate-200">
+                  <FileText className="w-4 h-4 text-slate-400 shrink-0" />
+                  <span className="font-medium truncate">Vybraný soubor: <strong className="text-slate-800">{selectedFileName}</strong></span>
+                </div>
+              )}
+
+              {importValidationError && (
+                <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-2xl text-sm flex items-start gap-3 animate-in fade-in-50">
+                  <AlertCircle className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">Neplatná záloha</p>
+                    <p className="text-xs mt-0.5">{importValidationError}</p>
+                  </div>
+                </div>
+              )}
+
+              {validatedRestoreState && (
+                <div className="bg-emerald-50/60 border border-emerald-200 p-4 rounded-2xl space-y-4 animate-in fade-in-50">
+                  <div className="flex items-center gap-2 text-emerald-800 font-bold text-sm">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                    <span>Záloha je platná a připravená k náhledu</span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
+                      <p className="text-[11px] font-bold text-slate-400 uppercase">Počet veršů</p>
+                      <p className="text-lg font-black text-slate-800 mt-0.5">{validatedRestoreState.verses.length}</p>
+                    </div>
+                    <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
+                      <p className="text-[11px] font-bold text-slate-400 uppercase">Celkové XP</p>
+                      <p className="text-lg font-black text-slate-800 mt-0.5">{validatedRestoreState.profile.xp}</p>
+                    </div>
+                    <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
+                      <p className="text-[11px] font-bold text-slate-400 uppercase">Srdce</p>
+                      <p className="text-lg font-black text-slate-800 mt-0.5">
+                        {validatedRestoreState.profile.hearts} / {validatedRestoreState.profile.maxHearts}
+                      </p>
+                    </div>
+                    <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
+                      <p className="text-[11px] font-bold text-slate-400 uppercase">Aktuální streak</p>
+                      <p className="text-lg font-black text-slate-800 mt-0.5">{validatedRestoreState.profile.streak} dní</p>
+                    </div>
+                    <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
+                      <p className="text-[11px] font-bold text-slate-400 uppercase">Události outboxu</p>
+                      <p className="text-lg font-black text-slate-800 mt-0.5">{validatedRestoreState.outbox.length}</p>
+                    </div>
+                    <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-sm">
+                      <p className="text-[11px] font-bold text-slate-400 uppercase">Čekající (pending)</p>
+                      <p className="text-lg font-black text-slate-800 mt-0.5">
+                        {validatedRestoreState.outbox.filter((e) => e.status === "pending").length}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
         </CardContent>
       </Card>
     </div>
