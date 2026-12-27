@@ -247,7 +247,29 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     return;
                   }
 
-                  if (savedIntent === null || savedIntent.userId !== authUser.id || savedIntent.fencingToken !== fencingToken || savedIntent.status !== "in_progress") {
+                  let isSuccess = false;
+                  if (savedIntent !== null && savedIntent.userId === authUser.id && savedIntent.fencingToken === fencingToken && savedIntent.status === "in_progress") {
+                    isSuccess = true;
+                  } else {
+                    const fallbackIntent = loadInitialSyncIntent();
+                    if (authUserIdRef.current !== authUser.id) {
+                      resolvePromise();
+                      return;
+                    }
+                    if (
+                      fallbackIntent !== null &&
+                      fallbackIntent.userId === authUser.id &&
+                      fallbackIntent.fencingToken === fencingToken &&
+                      fallbackIntent.status === "in_progress" &&
+                      fallbackIntent.snapshot !== null &&
+                      fallbackIntent.expectedBatchCount === fallbackIntent.batches.length &&
+                      areBatchesEqual(fallbackIntent.snapshot.batches, fallbackIntent.batches)
+                    ) {
+                      isSuccess = true;
+                    }
+                  }
+
+                  if (!isSuccess) {
                     setSyncStatus("error");
                   }
                 } else {
