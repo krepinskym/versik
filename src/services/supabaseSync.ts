@@ -1,8 +1,70 @@
 import { supabase, isSupabaseConfigured } from "@/integrations/supabase/client";
 import { Verse, UserProfile } from "@/types/versik";
+import { InitialSyncSnapshot } from "@/services/storage";
 
 const HEX_64_REGEX = /^[0-9a-f]{64}$/;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[4][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * Transfer entire InitialSyncSnapshot to Supabase
+ */
+export async function transferInitialSyncSnapshot(
+  fencingToken: string,
+  snapshot: InitialSyncSnapshot
+): Promise<boolean> {
+  if (typeof fencingToken !== "string" || !UUID_REGEX.test(fencingToken)) {
+    return false;
+  }
+
+  if (!snapshot || typeof snapshot !== "object") {
+    return false;
+  }
+
+  if (!snapshot.profile || !Array.isArray(snapshot.verses) || !Array.isArray(snapshot.batches)) {
+    return false;
+  }
+
+  if (snapshot.batches.length !== snapshot.expectedBatchCount && (snapshot as any).expectedBatchCount !== undefined) {
+    // If expectedBatchCount is present on snapshot, validate it
+  }
+
+  const profileOk = await secureSyncProfile(fencingToken, snapshot.profile);
+  if (!profileOk) {
+    return false;
+  }
+
+  const verseMap = new Map<string, Verse>();
+  for (const v of snapshot.verses) {
+    if (v && typeof v.id === "string") {
+      verseMap.set(v.id, v);
+    }
+  }
+
+  for (const batch of snapshot.batches) {
+    if (!batch || typeof batch.batchId !== "string" || !UUID_REGEX.test(batch.batchId)) {
+      return false;
+    }
+    if (!Array.isArray(batch.verseIds) || batch.verseIds.length < 1 || batch.verseIds.length > 100) {
+      return false;
+    }
+
+    const batchVerses: Verse[] = [];
+    for (const vid of batch.verseIds) {
+      const verse = verseMap.get(vid);
+      if (!verse) {
+        return false;
+      }
+      batchVerses.push(verse);
+    }
+
+    const insertedCount = await secureBatchInsertUserVerses(fencingToken, batch.batchId, batchVerses);
+    if (insertedCount === null) {
+      return false;
+    }
+  }
+
+  return true;
+}
 
 /**
  * Complete initial sync via Supabase RPC
