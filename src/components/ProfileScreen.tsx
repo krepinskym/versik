@@ -164,7 +164,6 @@ export function ProfileScreen() {
     setImportValidationError(null);
     setValidatedRestoreState(null);
     setIsConfirmDialogOpen(false);
-    setRestoreLoading(false);
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
