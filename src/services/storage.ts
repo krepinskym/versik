@@ -8,39 +8,56 @@ export function calculateUpdatedStreak(
   timestampIso?: string
 ): { newStreak: number; newMaxStreak: number; todayStr: string } {
   const targetDate = timestampIso ? new Date(timestampIso) : new Date();
+
+  if (Number.isNaN(targetDate.getTime())) {
+    throw new Error("Invalid streak timestamp");
+  }
+
   const year = targetDate.getFullYear();
-  const month = String(targetDate.getMonth() + 1).padStart(2, "0");
-  const day = String(targetDate.getDate()).padStart(2, "0");
-  const todayStr = `${year}-${month}-${day}`;
+  const month = targetDate.getMonth() + 1;
+  const day = targetDate.getDate();
 
-  if (!lastActiveDate || !DATE_REGEX.test(lastActiveDate)) {
-    const newStreak = 1;
-    const newMaxStreak = Math.max(maxStreak, newStreak);
-    return { newStreak, newMaxStreak, todayStr };
+  const todayStr = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+
+  const normalizedStreak = Number.isFinite(streak) && streak >= 0 ? Math.floor(streak) : 0;
+  const normalizedMaxStreak = Number.isFinite(maxStreak) && maxStreak >= 0 ? Math.floor(maxStreak) : 0;
+
+  let newStreak = 1;
+
+  if (lastActiveDate) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(lastActiveDate);
+
+    if (match) {
+      const lastYear = Number(match[1]);
+      const lastMonth = Number(match[2]);
+      const lastDay = Number(match[3]);
+
+      const lastDate = new Date(Date.UTC(lastYear, lastMonth - 1, lastDay));
+
+      const isValidLastDate =
+        lastDate.getUTCFullYear() === lastYear &&
+        lastDate.getUTCMonth() === lastMonth - 1 &&
+        lastDate.getUTCDate() === lastDay;
+
+      if (isValidLastDate) {
+        const currentCalendarDay = Date.UTC(year, month - 1, day);
+        const previousCalendarDay = Date.UTC(lastYear, lastMonth - 1, lastDay);
+        const diffDays = (currentCalendarDay - previousCalendarDay) / 86400000;
+
+        if (diffDays === 0) {
+          newStreak = normalizedStreak;
+        } else if (diffDays === 1) {
+          newStreak = normalizedStreak + 1;
+        }
+      }
+    }
   }
 
-  if (lastActiveDate === todayStr) {
-    const newMaxStreak = Math.max(maxStreak, streak);
-    return { newStreak: streak, newMaxStreak, todayStr };
-  }
-
-  // Parse lastActiveDate in local time
-  const [lYear, lMonth, lDay] = lastActiveDate.split("-").map(Number);
-  const lastDateObj = new Date(lYear, lMonth - 1, lDay);
-  const currentDateObj = new Date(year, targetDate.getMonth(), targetDate.getDate());
-
-  const diffTime = currentDateObj.getTime() - lastDateObj.getTime();
-  const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
-
-  let newStreak = streak;
-  if (diffDays === 1) {
-    newStreak = streak + 1;
-  } else {
-    newStreak = 1;
-  }
-
-  const newMaxStreak = Math.max(maxStreak, newStreak);
-  return { newStreak, newMaxStreak, todayStr };
+  return {
+    newStreak,
+    newMaxStreak: Math.max(normalizedMaxStreak, newStreak),
+    todayStr,
+  };
 }
 
 /**
