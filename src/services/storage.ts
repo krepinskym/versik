@@ -1551,3 +1551,120 @@ export function exportVersikStateJson(state: VersikState): string {
 
   return JSON.stringify(exportPayload, null, 2);
 }
+
+/**
+ * Validates an imported JSON state string without transforming 'processing' to 'pending'.
+ * Preserves all valid fields and original values while ensuring strict structure,
+ * exact version match, exact root keys, and valid profile, verses, and outbox.
+ */
+export function validateImportedJsonState(rawText: string): VersikState {
+  if (typeof rawText !== "string") {
+    throw new Error("Invalid import: rawText must be a string");
+  }
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error("Invalid JSON syntax");
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Invalid root structure: must be a non-null object");
+  }
+
+  const allowedRootKeys = new Set(["version", "profile", "verses", "outbox"]);
+  const rootKeys = Object.keys(parsed);
+
+  for (const key of rootKeys) {
+    if (!allowedRootKeys.has(key)) {
+      throw new Error(`Unexpected root key: ${key}`);
+    }
+  }
+
+  for (const requiredKey of allowedRootKeys) {
+    if (!(requiredKey in parsed)) {
+      throw new Error(`Missing required root key: ${requiredKey}`);
+    }
+  }
+
+  if (parsed.version !== CURRENT_VERSION) {
+    throw new Error(`Unsupported version: ${parsed.version}. Expected ${CURRENT_VERSION}`);
+  }
+
+  const profile = sanitizeProfile(parsed.profile);
+  const verses = sanitizeVerses(parsed.verses);
+
+  // Validate outbox items preserving 'processing' status (does not convert processing to pending)
+  if (!Array.isArray(parsed.outbox)) {
+    throw new Error("Invalid outbox format: expected array");
+  }
+
+  const validTypes: OutboxEventType[] = [
+    "VERSE_CREATED",
+    "VERSE_UPDATED",
+    "VERSE_DELETED",
+    "PRACTICE_RECORDED",
+    "VANISHING_RECORDED",
+    "XP_ADDED",
+    "STREAK_TOUCHED",
+    "HEARTS_REFILLED",
+    "HEART_USED",
+    "STATE_RESET",
+  ];
+
+  const validStatuses = ["pending", "processing", "synced", "failed"];
+  const outbox: OutboxEvent[] = [];
+  const seenEventIds = new Set<string>();
+
+  for (const item of parsed.outbox) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error("Invalid outbox item: not an object");
+    }
+    const e = item as any;
+
+    if (typeof e.event_id !== "string" || !UUID_REGEX.test(e.event_id)) {
+      throw new Error("Outbox event missing or invalid event_id UUID");
+    }
+    const eventId = e.event_id;
+    if (seenEventIds.has(eventId)) {
+      throw new Error(`Duplicate outbox event_id found: ${eventId}`);
+    }
+    seenEventIds.add(eventId);
+
+    if (typeof e.event_type !== "string" || !validTypes.includes(e.event_type as OutboxEventType)) {
+      throw new Error(`Unknown or invalid event_type: ${e.event_type}`);
+    }
+    if (!isValidIsoDateStr(e.created_at)) {
+      throw new Error("Outbox event has invalid created_at ISO datetime");
+    }
+    if (!validStatuses.includes(e.status)) {
+      throw new Error(`Unknown outbox status: ${e.status}`);
+    }
+
+    const status = e.status; // Preserves 'processing' as 'processing'
+    const payload = sanitizeOutboxPayload(e.event_type as OutboxEventType, e.payload);
+
+    const allowedOutboxKeys = new Set(["event_id", "event_type", "created_at", "payload", "status"]);
+    for (const ok of Object.keys(e)) {
+      if (!allowedOutboxKeys.has(ok)) {
+        throw new Error(`Unexpected key in outbox event: ${ok}`);
+      }
+    }
+
+    outbox.push({
+      event_id: eventId,
+      event_type: e.event_type as OutboxEventType,
+      created_at: e.created_at,
+      payload,
+      status,
+    });
+  }
+
+  return {
+    version: CURRENT_VERSION,
+    profile,
+    verses,
+    outbox,
+  };
+}
