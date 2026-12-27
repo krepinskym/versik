@@ -634,6 +634,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   });
 
   const touchStreak = useCallback(() => {
+    if (isHydratingRef.current) return;
     if (saveDisabledRef.current) return;
     updateState((prev) => {
       const { newStreak, newMaxStreak, todayStr } = calculateUpdatedStreak(
@@ -665,6 +666,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [updateState]);
 
   const addVerse = useCallback((input: NewVerseInput): Verse | null => {
+    if (isHydratingRef.current) return null;
     if (saveDisabledRef.current) {
       return null;
     }
@@ -693,6 +695,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [updateState]);
 
   const updateVerse = useCallback((id: string, updates: Partial<Verse>) => {
+    if (isHydratingRef.current) return;
     if (saveDisabledRef.current) return;
     const event = createOutboxEvent("VERSE_UPDATED", { id, updates });
     updateState((prev) => ({
@@ -703,6 +706,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [updateState]);
 
   const deleteVerse = useCallback((id: string) => {
+    if (isHydratingRef.current) return;
     if (saveDisabledRef.current) return;
     const event = createOutboxEvent("VERSE_DELETED", { id });
     updateState((prev) => ({
@@ -718,6 +722,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const useHeart = useCallback((): boolean => {
+    if (isHydratingRef.current) return false;
     if (saveDisabledRef.current) return false;
     let decreased = false;
     updateState((prev) => {
@@ -741,6 +746,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [updateState]);
 
   const refillHearts = useCallback((amount?: number) => {
+    if (isHydratingRef.current) return;
     if (saveDisabledRef.current) return;
     updateState((prev) => {
       const targetHearts = amount !== undefined 
@@ -763,6 +769,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [updateState]);
 
   const addXp = useCallback((amount: number) => {
+    if (isHydratingRef.current) return;
     if (saveDisabledRef.current) return;
     if (amount <= 0) return;
     updateState((prev) => {
@@ -838,6 +845,9 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       customXp?: number,
       gameMode?: keyof GameModeStats
     ) => {
+      if (isHydratingRef.current) {
+        return { heartsDecreased: false, xpEarned: 0, newMasteryLevel: 1 };
+      }
       if (saveDisabledRef.current || !stateRef.current) {
         return { heartsDecreased: false, xpEarned: 0, newMasteryLevel: 1 };
       }
@@ -936,6 +946,9 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const recordVanishingAssessment = useCallback(
     (verseId: string, score: number, xpEarned: number) => {
+      if (isHydratingRef.current) {
+        return { xpEarned: 0, newMasteryLevel: 1 };
+      }
       if (saveDisabledRef.current || !stateRef.current) {
         return { xpEarned: 0, newMasteryLevel: 1 };
       }
@@ -1020,6 +1033,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const resetToDefaults = useCallback(() => {
+    if (isHydratingRef.current) return;
     if (saveDisabledRef.current) return;
     const fresh: VersikState = {
       profile: { ...DEFAULT_PROFILE, updatedAt: new Date().toISOString() },
@@ -1050,6 +1064,9 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [state.verses]);
 
   const importFromCsv = useCallback((csvText: string): { added: number; errors: string[] } => {
+    if (isHydratingRef.current) {
+      return { added: 0, errors: ["Synchronizace probíhá. Import je dočasně zablokován."] };
+    }
     if (saveDisabledRef.current) {
       return { added: 0, errors: ["Ukládání dat selhalo. Import je zablokován."] };
     }
