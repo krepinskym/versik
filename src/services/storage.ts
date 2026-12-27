@@ -1495,17 +1495,7 @@ export async function runWithInitialSyncRestoreLock<T>(
             return { status: "safe", result };
           }
 
-          if (intent.status === "pending" && intent.snapshot === null) {
-            const result = await operation();
-            return { status: "safe", result };
-          }
-
-          if (intent.snapshot !== null || intent.status === "in_progress") {
-            return { status: "blocked" };
-          }
-
-          const result = await operation();
-          return { status: "safe", result };
+          return { status: "blocked" };
         } catch {
           return { status: "error" };
         }
