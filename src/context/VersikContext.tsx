@@ -180,6 +180,8 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     (async () => {
       try {
+        setSyncStatus("syncing");
+
         const { data: existingProfile, error: fetchError } = await supabase
           .from("profiles")
           .select("*")
@@ -202,26 +204,58 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           console.error("Error: Cloud profile missing for authenticated user. Automatic creation from local state is forbidden.");
           setSyncStatus("error");
         } else {
-          setSyncStatus("synced");
-
-          // Evaluate and initiate initial sync if eligible
           const intent = loadInitialSyncIntent();
-          if (intent && intent.snapshot && intent.expectedBatchCount === intent.batches.length && areBatchesEqual(intent.snapshot.batches, intent.batches)) {
-            if (intent.status === "pending") {
-              if (intent.userId === null || intent.userId === authUser.id) {
+          
+          if (!intent) {
+            setSyncStatus("syncing");
+          } else {
+            // Validate intent and snapshot structure
+            let isValidIntent = true;
+            try {
+              if (!intent.snapshot || intent.expectedBatchCount !== intent.batches.length || !areBatchesEqual(intent.snapshot.batches, intent.batches)) {
+                isValidIntent = false;
+              }
+            } catch {
+              isValidIntent = false;
+            }
+
+            if (!isValidIntent) {
+              setSyncStatus("error");
+            } else if (intent.status === "completed") {
+              setSyncStatus("synced");
+            } else if (intent.status === "in_progress") {
+              setSyncStatus("syncing");
+            } else if (intent.status === "pending") {
+              if (intent.userId !== null && intent.userId !== authUser.id) {
+                setSyncStatus("syncing");
+              } else {
+                setSyncStatus("syncing");
                 if (authUserIdRef.current === authUser.id) {
                   const fencingToken = await acquireInitialSyncLock(intent.secret, intent.expectedBatchCount);
                   
-                  if (authUserIdRef.current === authUser.id && fencingToken !== null) {
+                  if (authUserIdRef.current !== authUser.id) {
+                    resolvePromise();
+                    return;
+                  }
+
+                  if (fencingToken !== null) {
                     const savedIntent = await saveInitialSyncLock(authUser.id, fencingToken);
+                    
+                    if (authUserIdRef.current !== authUser.id) {
+                      resolvePromise();
+                      return;
+                    }
+
                     if (savedIntent === null || savedIntent.userId !== authUser.id || savedIntent.fencingToken !== fencingToken || savedIntent.status !== "in_progress") {
                       setSyncStatus("error");
                     }
-                  } else if (fencingToken === null) {
+                  } else {
                     // acquireInitialSyncLock returned null, do not change intent, lock may still be active up to 60s
                   }
                 }
               }
+            } else {
+              setSyncStatus("syncing");
             }
           }
         }
