@@ -1553,9 +1553,8 @@ export function exportVersikStateJson(state: VersikState): string {
 }
 
 /**
- * Validates an imported JSON state string without transforming 'processing' to 'pending'.
- * Preserves all valid fields and original values while ensuring strict structure,
- * exact version match, exact root keys, and valid profile, verses, and outbox.
+ * Validates an imported JSON state string without transforming or stripping any valid fields/unknown keys,
+ * preserving original objects and values while strictly validating all structural rules, types, and formats.
  */
 export function validateImportedJsonState(rawText: string): VersikState {
   if (typeof rawText !== "string") {
@@ -1592,14 +1591,147 @@ export function validateImportedJsonState(rawText: string): VersikState {
     throw new Error(`Unsupported version: ${parsed.version}. Expected ${CURRENT_VERSION}`);
   }
 
-  const profile = sanitizeProfile(parsed.profile);
-  const verses = sanitizeVerses(parsed.verses);
+  // Non-destructive profile validation
+  const p = parsed.profile;
+  if (!p || typeof p !== "object" || Array.isArray(p)) {
+    throw new Error("Invalid profile: not an object");
+  }
+  if (!isNonNegativeNumber(p.hearts) || !Number.isInteger(p.hearts) || p.hearts > 5) {
+    throw new Error("Profile has invalid hearts");
+  }
+  if (!isNonNegativeNumber(p.maxHearts) || !Number.isInteger(p.maxHearts) || p.maxHearts !== 5) {
+    throw new Error("Profile has invalid maxHearts");
+  }
+  if (!isNonNegativeNumber(p.xp) || !Number.isInteger(p.xp)) {
+    throw new Error("Profile has invalid xp");
+  }
+  if (!isNonNegativeNumber(p.streak) || !Number.isInteger(p.streak)) {
+    throw new Error("Profile has invalid streak");
+  }
+  if (!isNonNegativeNumber(p.maxStreak) || !Number.isInteger(p.maxStreak) || p.maxStreak < p.streak) {
+    throw new Error("Profile has invalid maxStreak");
+  }
+  if (p.lastActiveDate !== null && !isValidDateStr(p.lastActiveDate)) {
+    throw new Error("Profile has invalid lastActiveDate");
+  }
+  if (p.lastHeartRefillAt !== null && !isValidIsoDateStr(p.lastHeartRefillAt)) {
+    throw new Error("Profile has invalid lastHeartRefillAt");
+  }
+  if (!isValidIsoDateStr(p.updatedAt)) {
+    throw new Error("Profile has invalid updatedAt");
+  }
+  if (!p.dailyActivity || typeof p.dailyActivity !== "object" || Array.isArray(p.dailyActivity)) {
+    throw new Error("Profile dailyActivity is missing or invalid");
+  }
+  for (const [dateKey, val] of Object.entries(p.dailyActivity)) {
+    if (!isValidDateStr(dateKey)) {
+      throw new Error(`Invalid dailyActivity date key: ${dateKey}`);
+    }
+    if (!val || typeof val !== "object" || Array.isArray(val)) {
+      throw new Error(`Invalid dailyActivity item for date: ${dateKey}`);
+    }
+    const item = val as any;
+    if (item.date !== dateKey || !isValidDateStr(item.date)) {
+      throw new Error(`Invalid dailyActivity item date property for key: ${dateKey}`);
+    }
+    if (!isNonNegativeNumber(item.practicesCount) || !Number.isInteger(item.practicesCount)) {
+      throw new Error("Invalid dailyActivity practicesCount");
+    }
+    if (!isNonNegativeNumber(item.correctCount) || !Number.isInteger(item.correctCount)) {
+      throw new Error("Invalid dailyActivity correctCount");
+    }
+    if (!isNonNegativeNumber(item.mistakesCount) || !Number.isInteger(item.mistakesCount)) {
+      throw new Error("Invalid dailyActivity mistakesCount");
+    }
+    if (!isNonNegativeNumber(item.xpEarned) || !Number.isInteger(item.xpEarned)) {
+      throw new Error("Invalid dailyActivity xpEarned");
+    }
+    const allowedDailyKeys = new Set(["date", "practicesCount", "correctCount", "mistakesCount", "xpEarned"]);
+    for (const dk of Object.keys(item)) {
+      if (!allowedDailyKeys.has(dk)) {
+        throw new Error(`Unexpected key in dailyActivity item: ${dk}`);
+      }
+    }
+  }
+  if (!p.gameModeStats || typeof p.gameModeStats !== "object" || Array.isArray(p.gameModeStats)) {
+    throw new Error("Profile gameModeStats is missing or invalid");
+  }
+  const gm = p.gameModeStats as any;
+  if (!isNonNegativeNumber(gm.order) || !Number.isInteger(gm.order) ||
+      !isNonNegativeNumber(gm.blanks) || !Number.isInteger(gm.blanks) ||
+      !isNonNegativeNumber(gm.quiz) || !Number.isInteger(gm.quiz) ||
+      !isNonNegativeNumber(gm.vanishing) || !Number.isInteger(gm.vanishing)) {
+    throw new Error("Profile gameModeStats contains invalid values");
+  }
+  const allowedGmKeys = new Set(["order", "blanks", "quiz", "vanishing"]);
+  for (const gk of Object.keys(gm)) {
+    if (!allowedGmKeys.has(gk)) {
+      throw new Error(`Unexpected key in gameModeStats: ${gk}`);
+    }
+  }
+  const allowedProfileKeys = new Set(["hearts", "maxHearts", "xp", "streak", "maxStreak", "lastActiveDate", "lastHeartRefillAt", "updatedAt", "dailyActivity", "gameModeStats"]);
+  for (const pk of Object.keys(p)) {
+    if (!allowedProfileKeys.has(pk)) {
+      throw new Error(`Unexpected key in profile: ${pk}`);
+    }
+  }
 
-  // Validate outbox items preserving 'processing' status (does not convert processing to pending)
+  // Non-destructive verses validation
+  if (!Array.isArray(parsed.verses)) {
+    throw new Error("Invalid verses format: expected array");
+  }
+  const seenVerseIds = new Set<string>();
+  for (const item of parsed.verses) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error("Invalid verse item: not an object");
+    }
+    const v = item as any;
+    if (typeof v.id !== "string" || !v.id.trim()) {
+      throw new Error("Verse missing or invalid id");
+    }
+    if (typeof v.reference !== "string" || !v.reference.trim()) {
+      throw new Error("Verse missing or invalid reference");
+    }
+    if (typeof v.text !== "string" || !v.text.trim()) {
+      throw new Error("Verse missing or invalid text");
+    }
+    if (typeof v.translation !== "string" || !v.translation.trim()) {
+      throw new Error("Verse missing or invalid translation");
+    }
+    if (typeof v.category !== "string" || !v.category.trim()) {
+      throw new Error("Verse missing or invalid category");
+    }
+    if (!isMasteryLevel(v.masteryLevel)) {
+      throw new Error("Verse has invalid masteryLevel");
+    }
+    if (!isNonNegativeNumber(v.correctCount) || !Number.isInteger(v.correctCount)) {
+      throw new Error("Verse has invalid correctCount");
+    }
+    if (!isNonNegativeNumber(v.mistakesCount) || !Number.isInteger(v.mistakesCount)) {
+      throw new Error("Verse has invalid mistakesCount");
+    }
+    if (v.lastPracticedAt !== null && !isValidIsoDateStr(v.lastPracticedAt)) {
+      throw new Error("Verse has invalid lastPracticedAt");
+    }
+    if (v.createdAt !== undefined && !isValidIsoDateStr(v.createdAt)) {
+      throw new Error("Verse has invalid createdAt");
+    }
+    const allowedVerseKeys = new Set(["id", "reference", "text", "translation", "category", "masteryLevel", "correctCount", "mistakesCount", "lastPracticedAt", "createdAt"]);
+    for (const key of Object.keys(v)) {
+      if (!allowedVerseKeys.has(key)) {
+        throw new Error(`Unexpected key in verse: ${key}`);
+      }
+    }
+    if (seenVerseIds.has(v.id)) {
+      throw new Error(`Duplicate verse ID found: ${v.id}`);
+    }
+    seenVerseIds.add(v.id);
+  }
+
+  // Non-destructive outbox validation
   if (!Array.isArray(parsed.outbox)) {
     throw new Error("Invalid outbox format: expected array");
   }
-
   const validTypes: OutboxEventType[] = [
     "VERSE_CREATED",
     "VERSE_UPDATED",
@@ -1612,9 +1744,7 @@ export function validateImportedJsonState(rawText: string): VersikState {
     "HEART_USED",
     "STATE_RESET",
   ];
-
   const validStatuses = ["pending", "processing", "synced", "failed"];
-  const outbox: OutboxEvent[] = [];
   const seenEventIds = new Set<string>();
 
   for (const item of parsed.outbox) {
@@ -1626,11 +1756,10 @@ export function validateImportedJsonState(rawText: string): VersikState {
     if (typeof e.event_id !== "string" || !UUID_REGEX.test(e.event_id)) {
       throw new Error("Outbox event missing or invalid event_id UUID");
     }
-    const eventId = e.event_id;
-    if (seenEventIds.has(eventId)) {
-      throw new Error(`Duplicate outbox event_id found: ${eventId}`);
+    if (seenEventIds.has(e.event_id)) {
+      throw new Error(`Duplicate outbox event_id found: ${e.event_id}`);
     }
-    seenEventIds.add(eventId);
+    seenEventIds.add(e.event_id);
 
     if (typeof e.event_type !== "string" || !validTypes.includes(e.event_type as OutboxEventType)) {
       throw new Error(`Unknown or invalid event_type: ${e.event_type}`);
@@ -1642,8 +1771,106 @@ export function validateImportedJsonState(rawText: string): VersikState {
       throw new Error(`Unknown outbox status: ${e.status}`);
     }
 
-    const status = e.status; // Preserves 'processing' as 'processing'
-    const payload = sanitizeOutboxPayload(e.event_type as OutboxEventType, e.payload);
+    // Non-destructive payload validation
+    const payload = e.payload;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw new Error(`Payload for ${e.event_type} must be an object`);
+    }
+
+    switch (e.event_type as OutboxEventType) {
+      case "STREAK_TOUCHED": {
+        if (!isNonNegativeNumber(payload.streak) || !Number.isInteger(payload.streak)) throw new Error("STREAK_TOUCHED invalid streak");
+        if (!isNonNegativeNumber(payload.maxStreak) || !Number.isInteger(payload.maxStreak)) throw new Error("STREAK_TOUCHED invalid maxStreak");
+        if (payload.maxStreak < payload.streak) throw new Error("STREAK_TOUCHED maxStreak cannot be less than streak");
+        if (!isValidDateStr(payload.lastActiveDate)) throw new Error("STREAK_TOUCHED invalid lastActiveDate");
+        if (Object.keys(payload).length !== 3) throw new Error("STREAK_TOUCHED unexpected payload keys");
+        break;
+      }
+      case "VERSE_CREATED": {
+        const verseItem = payload.verse;
+        if (!verseItem || typeof verseItem !== "object" || Array.isArray(verseItem)) {
+          throw new Error("VERSE_CREATED invalid verse");
+        }
+        // Validate verse object without transforming
+        if (typeof verseItem.id !== "string" || !verseItem.id.trim()) throw new Error("Verse missing or invalid id");
+        if (typeof verseItem.reference !== "string" || !verseItem.reference.trim()) throw new Error("Verse missing or invalid reference");
+        if (typeof verseItem.text !== "string" || !verseItem.text.trim()) throw new Error("Verse missing or invalid text");
+        if (typeof verseItem.translation !== "string" || !verseItem.translation.trim()) throw new Error("Verse missing or invalid translation");
+        if (typeof verseItem.category !== "string" || !verseItem.category.trim()) throw new Error("Verse missing or invalid category");
+        if (!isMasteryLevel(verseItem.masteryLevel)) throw new Error("Verse has invalid masteryLevel");
+        if (!isNonNegativeNumber(verseItem.correctCount) || !Number.isInteger(verseItem.correctCount)) throw new Error("Verse has invalid correctCount");
+        if (!isNonNegativeNumber(verseItem.mistakesCount) || !Number.isInteger(verseItem.mistakesCount)) throw new Error("Verse has invalid mistakesCount");
+        if (verseItem.lastPracticedAt !== null && !isValidIsoDateStr(verseItem.lastPracticedAt)) throw new Error("Verse has invalid lastPracticedAt");
+        if (verseItem.createdAt !== undefined && !isValidIsoDateStr(verseItem.createdAt)) throw new Error("Verse has invalid createdAt");
+        const allowedVerseKeys = new Set(["id", "reference", "text", "translation", "category", "masteryLevel", "correctCount", "mistakesCount", "lastPracticedAt", "createdAt"]);
+        for (const key of Object.keys(verseItem)) {
+          if (!allowedVerseKeys.has(key)) throw new Error(`Unexpected key in verse: ${key}`);
+        }
+        if (Object.keys(payload).length !== 1) throw new Error("VERSE_CREATED unexpected payload keys");
+        break;
+      }
+      case "VERSE_UPDATED": {
+        if (typeof payload.id !== "string" || !UUID_REGEX.test(payload.id)) throw new Error("VERSE_UPDATED invalid id");
+        if (!payload.updates || typeof payload.updates !== "object" || Array.isArray(payload.updates)) throw new Error("VERSE_UPDATED invalid updates");
+        const updateKeys = Object.keys(payload.updates);
+        if (updateKeys.length === 0) throw new Error("VERSE_UPDATED updates cannot be empty");
+        if ("id" in payload.updates) throw new Error("VERSE_UPDATED cannot change verse id");
+        const allowedUpdateKeys = new Set(["reference", "text", "translation", "category", "masteryLevel", "correctCount", "mistakesCount", "lastPracticedAt", "createdAt"]);
+        for (const [uk, uv] of Object.entries(payload.updates)) {
+          if (!allowedUpdateKeys.has(uk)) throw new Error(`VERSE_UPDATED unexpected update key: ${uk}`);
+          if ((uk === "reference" || uk === "text" || uk === "translation" || uk === "category") && (typeof uv !== "string" || !uv.trim())) throw new Error(`VERSE_UPDATED invalid update ${uk}`);
+          if (uk === "masteryLevel" && !isMasteryLevel(uv)) throw new Error("VERSE_UPDATED invalid update masteryLevel");
+          if ((uk === "correctCount" || uk === "mistakesCount") && (!isNonNegativeNumber(uv) || !Number.isInteger(uv))) throw new Error(`VERSE_UPDATED invalid update ${uk}`);
+          if (uk === "lastPracticedAt" && uv !== null && !isValidIsoDateStr(uv)) throw new Error("VERSE_UPDATED invalid update lastPracticedAt");
+          if (uk === "createdAt" && uv !== undefined && !isValidIsoDateStr(uv)) throw new Error("VERSE_UPDATED invalid update createdAt");
+        }
+        if (Object.keys(payload).length !== 2) throw new Error("VERSE_UPDATED unexpected payload keys");
+        break;
+      }
+      case "VERSE_DELETED": {
+        if (typeof payload.id !== "string" || !UUID_REGEX.test(payload.id)) throw new Error("VERSE_DELETED invalid id");
+        if (Object.keys(payload).length !== 1) throw new Error("VERSE_DELETED unexpected payload keys");
+        break;
+      }
+      case "HEART_USED": {
+        if (!isNonNegativeNumber(payload.hearts) || !Number.isInteger(payload.hearts)) throw new Error("HEART_USED invalid hearts");
+        if (Object.keys(payload).length !== 1) throw new Error("HEART_USED unexpected payload keys");
+        break;
+      }
+      case "HEARTS_REFILLED": {
+        if (!isNonNegativeNumber(payload.hearts) || !Number.isInteger(payload.hearts)) throw new Error("HEARTS_REFILLED invalid hearts");
+        if (Object.keys(payload).length !== 1) throw new Error("HEARTS_REFILLED unexpected payload keys");
+        break;
+      }
+      case "XP_ADDED": {
+        if (!isPositiveInteger(payload.amount)) throw new Error("XP_ADDED invalid amount");
+        if (!isNonNegativeNumber(payload.totalXp) || !Number.isInteger(payload.totalXp)) throw new Error("XP_ADDED invalid totalXp");
+        if (Object.keys(payload).length !== 2) throw new Error("XP_ADDED unexpected payload keys");
+        break;
+      }
+      case "PRACTICE_RECORDED": {
+        if (typeof payload.verseId !== "string" || !UUID_REGEX.test(payload.verseId)) throw new Error("PRACTICE_RECORDED invalid verseId");
+        if (typeof payload.isCorrect !== "boolean") throw new Error("PRACTICE_RECORDED invalid isCorrect");
+        if (!isNonNegativeNumber(payload.xpEarned) || !Number.isInteger(payload.xpEarned)) throw new Error("PRACTICE_RECORDED invalid xpEarned");
+        const validGameModes = ["order", "blanks", "quiz", "vanishing"];
+        if (typeof payload.gameMode !== "string" || !validGameModes.includes(payload.gameMode)) throw new Error("PRACTICE_RECORDED invalid gameMode");
+        if (!isMasteryLevel(payload.masteryLevel)) throw new Error("PRACTICE_RECORDED invalid masteryLevel");
+        if (Object.keys(payload).length !== 5) throw new Error("PRACTICE_RECORDED unexpected payload keys");
+        break;
+      }
+      case "VANISHING_RECORDED": {
+        if (typeof payload.verseId !== "string" || !UUID_REGEX.test(payload.verseId)) throw new Error("VANISHING_RECORDED invalid verseId");
+        if (!isNonNegativeNumber(payload.score)) throw new Error("VANISHING_RECORDED invalid score");
+        if (!isNonNegativeNumber(payload.xpEarned) || !Number.isInteger(payload.xpEarned)) throw new Error("VANISHING_RECORDED invalid xpEarned");
+        if (!isMasteryLevel(payload.masteryLevel)) throw new Error("VANISHING_RECORDED invalid masteryLevel");
+        if (Object.keys(payload).length !== 4) throw new Error("VANISHING_RECORDED unexpected payload keys");
+        break;
+      }
+      case "STATE_RESET": {
+        if (Object.keys(payload).length !== 0) throw new Error("STATE_RESET payload must be empty");
+        break;
+      }
+    }
 
     const allowedOutboxKeys = new Set(["event_id", "event_type", "created_at", "payload", "status"]);
     for (const ok of Object.keys(e)) {
@@ -1651,20 +1878,7 @@ export function validateImportedJsonState(rawText: string): VersikState {
         throw new Error(`Unexpected key in outbox event: ${ok}`);
       }
     }
-
-    outbox.push({
-      event_id: eventId,
-      event_type: e.event_type as OutboxEventType,
-      created_at: e.created_at,
-      payload,
-      status,
-    });
   }
 
-  return {
-    version: CURRENT_VERSION,
-    profile,
-    verses,
-    outbox,
-  };
+  return parsed as VersikState;
 }
