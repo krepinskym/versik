@@ -1464,6 +1464,53 @@ export async function markInitialSyncCompleted(
 }
 
 /**
+ * Check if restoring JSON state is safe regarding initial sync intent.
+ */
+export async function checkInitialSyncRestoreSafety(): Promise<"safe" | "blocked" | "error"> {
+  if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
+    return "error";
+  }
+
+  try {
+    return await navigator.locks.request(
+      "versik_intent_lock",
+      { mode: "exclusive" },
+      async () => {
+        try {
+          const raw = localStorage.getItem(INTENT_STORAGE_KEY);
+          if (raw === null) {
+            return "safe";
+          }
+
+          const intent = loadInitialSyncIntent();
+          if (intent === null) {
+            return "error";
+          }
+
+          if (intent.status === "completed") {
+            return "safe";
+          }
+
+          if (intent.status === "pending" && intent.snapshot === null) {
+            return "safe";
+          }
+
+          if (intent.snapshot !== null || intent.status === "in_progress") {
+            return "blocked";
+          }
+
+          return "safe";
+        } catch {
+          return "error";
+        }
+      }
+    );
+  } catch {
+    return "error";
+  }
+}
+
+/**
  * Calculate streak update based on today's date and return new streak + max streak update
  */
 export function calculateUpdatedStreak(
