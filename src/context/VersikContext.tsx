@@ -7,6 +7,8 @@ import {
   loadLocalStateWithSession,
   saveLocalStateSafe,
   flushPersistenceQueue,
+  validateImportedJsonState,
+  replaceLocalStateSafe,
   calculateUpdatedStreak,
   generateEventId,
   PersistenceSession,
@@ -72,6 +74,12 @@ export interface VersikContextValue {
   prepareInitialSyncSnapshot: () => Promise<
     | { status: "success"; intent: InitialSyncIntent }
     | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" | "stale" | "snapshot_unavailable" }
+  >;
+  restoreFromJson: (jsonText: string) => Promise<
+    | { status: "success" }
+    | { status: "invalid" }
+    | { status: "conflict" }
+    | { status: "error" | "no_web_locks" | "stale" | "blocked" }
   >;
 }
 
