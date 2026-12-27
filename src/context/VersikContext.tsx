@@ -221,37 +221,37 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
             if (!isValidIntent) {
               setSyncStatus("error");
+            } else if (intent.userId !== null && intent.userId !== authUser.id) {
+              setSyncStatus("syncing");
+            } else if (intent.userId === null && (intent.status === "completed" || intent.status === "in_progress")) {
+              setSyncStatus("syncing");
             } else if (intent.status === "completed") {
               setSyncStatus("synced");
             } else if (intent.status === "in_progress") {
               setSyncStatus("syncing");
             } else if (intent.status === "pending") {
-              if (intent.userId !== null && intent.userId !== authUser.id) {
-                setSyncStatus("syncing");
-              } else {
-                setSyncStatus("syncing");
-                if (authUserIdRef.current === authUser.id) {
-                  const fencingToken = await acquireInitialSyncLock(intent.secret, intent.expectedBatchCount);
+              setSyncStatus("syncing");
+              if (authUserIdRef.current === authUser.id) {
+                const fencingToken = await acquireInitialSyncLock(intent.secret, intent.expectedBatchCount);
+                
+                if (authUserIdRef.current !== authUser.id) {
+                  resolvePromise();
+                  return;
+                }
+
+                if (fencingToken !== null) {
+                  const savedIntent = await saveInitialSyncLock(authUser.id, fencingToken);
                   
                   if (authUserIdRef.current !== authUser.id) {
                     resolvePromise();
                     return;
                   }
 
-                  if (fencingToken !== null) {
-                    const savedIntent = await saveInitialSyncLock(authUser.id, fencingToken);
-                    
-                    if (authUserIdRef.current !== authUser.id) {
-                      resolvePromise();
-                      return;
-                    }
-
-                    if (savedIntent === null || savedIntent.userId !== authUser.id || savedIntent.fencingToken !== fencingToken || savedIntent.status !== "in_progress") {
-                      setSyncStatus("error");
-                    }
-                  } else {
-                    // acquireInitialSyncLock returned null, do not change intent, lock may still be active up to 60s
+                  if (savedIntent === null || savedIntent.userId !== authUser.id || savedIntent.fencingToken !== fencingToken || savedIntent.status !== "in_progress") {
+                    setSyncStatus("error");
                   }
+                } else {
+                  // acquireInitialSyncLock returned null, do not change intent, lock may still be active up to 60s
                 }
               }
             } else {
