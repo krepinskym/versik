@@ -54,7 +54,7 @@ export async function transferInitialSyncSnapshot(
     if (typeof batch.batchId !== "string" || !UUID_REGEX.test(batch.batchId)) {
       return false;
     }
-    const batchId = batch.batchId;
+    const batchId = batch.batchId.toLowerCase();
     if (seenBatchIds.has(batchId)) {
       return false;
     }
