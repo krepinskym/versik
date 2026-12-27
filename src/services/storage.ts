@@ -375,7 +375,7 @@ function sanitizeOutboxPayload(eventType: OutboxEventType, payload: unknown): Re
       return { verse };
     }
     case "VERSE_UPDATED": {
-      if (typeof p.id !== "string" || !UUID_REGEX.test(p.id)) throw new Error("VERSE_UPDATED invalid id");
+      if (typeof p.id !== "string" || !p.id.trim()) throw new Error("VERSE_UPDATED invalid id");
       if (!p.updates || typeof p.updates !== "object" || Array.isArray(p.updates)) throw new Error("VERSE_UPDATED invalid updates");
       
       const updateKeys = Object.keys(p.updates);
@@ -398,7 +398,7 @@ function sanitizeOutboxPayload(eventType: OutboxEventType, payload: unknown): Re
       return { id: p.id, updates };
     }
     case "VERSE_DELETED": {
-      if (typeof p.id !== "string" || !UUID_REGEX.test(p.id)) throw new Error("VERSE_DELETED invalid id");
+      if (typeof p.id !== "string" || !p.id.trim()) throw new Error("VERSE_DELETED invalid id");
       if (Object.keys(p).length !== 1) throw new Error("VERSE_DELETED unexpected payload keys");
       return { id: p.id };
     }
@@ -419,7 +419,7 @@ function sanitizeOutboxPayload(eventType: OutboxEventType, payload: unknown): Re
       return { amount: p.amount, totalXp: p.totalXp };
     }
     case "PRACTICE_RECORDED": {
-      if (typeof p.verseId !== "string" || !UUID_REGEX.test(p.verseId)) throw new Error("PRACTICE_RECORDED invalid verseId");
+      if (typeof p.verseId !== "string" || !p.verseId.trim()) throw new Error("PRACTICE_RECORDED invalid verseId");
       if (typeof p.isCorrect !== "boolean") throw new Error("PRACTICE_RECORDED invalid isCorrect");
       if (!isNonNegativeNumber(p.xpEarned) || !Number.isInteger(p.xpEarned)) throw new Error("PRACTICE_RECORDED invalid xpEarned");
       const validGameModes = ["order", "blanks", "quiz", "vanishing"];
@@ -435,7 +435,7 @@ function sanitizeOutboxPayload(eventType: OutboxEventType, payload: unknown): Re
       };
     }
     case "VANISHING_RECORDED": {
-      if (typeof p.verseId !== "string" || !UUID_REGEX.test(p.verseId)) throw new Error("VANISHING_RECORDED invalid verseId");
+      if (typeof p.verseId !== "string" || !p.verseId.trim()) throw new Error("VANISHING_RECORDED invalid verseId");
       if (!isNonNegativeNumber(p.score)) throw new Error("VANISHING_RECORDED invalid score");
       if (!isNonNegativeNumber(p.xpEarned) || !Number.isInteger(p.xpEarned)) throw new Error("VANISHING_RECORDED invalid xpEarned");
       if (!isMasteryLevel(p.masteryLevel)) throw new Error("VANISHING_RECORDED invalid masteryLevel");
@@ -1853,7 +1853,7 @@ export function validateImportedJsonState(rawText: string): VersikState {
         break;
       }
       case "VERSE_UPDATED": {
-        if (typeof payload.id !== "string" || !UUID_REGEX.test(payload.id)) throw new Error("VERSE_UPDATED invalid id");
+        if (typeof payload.id !== "string" || !payload.id.trim()) throw new Error("VERSE_UPDATED invalid id");
         if (!payload.updates || typeof payload.updates !== "object" || Array.isArray(payload.updates)) throw new Error("VERSE_UPDATED invalid updates");
         const updateKeys = Object.keys(payload.updates);
         if (updateKeys.length === 0) throw new Error("VERSE_UPDATED updates cannot be empty");
@@ -1871,7 +1871,7 @@ export function validateImportedJsonState(rawText: string): VersikState {
         break;
       }
       case "VERSE_DELETED": {
-        if (typeof payload.id !== "string" || !UUID_REGEX.test(payload.id)) throw new Error("VERSE_DELETED invalid id");
+        if (typeof payload.id !== "string" || !payload.id.trim()) throw new Error("VERSE_DELETED invalid id");
         if (Object.keys(payload).length !== 1) throw new Error("VERSE_DELETED unexpected payload keys");
         break;
       }
@@ -1892,7 +1892,7 @@ export function validateImportedJsonState(rawText: string): VersikState {
         break;
       }
       case "PRACTICE_RECORDED": {
-        if (typeof payload.verseId !== "string" || !UUID_REGEX.test(payload.verseId)) throw new Error("PRACTICE_RECORDED invalid verseId");
+        if (typeof payload.verseId !== "string" || !payload.verseId.trim()) throw new Error("PRACTICE_RECORDED invalid verseId");
         if (typeof payload.isCorrect !== "boolean") throw new Error("PRACTICE_RECORDED invalid isCorrect");
         if (!isNonNegativeNumber(payload.xpEarned) || !Number.isInteger(payload.xpEarned)) throw new Error("PRACTICE_RECORDED invalid xpEarned");
         const validGameModes = ["order", "blanks", "quiz", "vanishing"];
@@ -1902,7 +1902,7 @@ export function validateImportedJsonState(rawText: string): VersikState {
         break;
       }
       case "VANISHING_RECORDED": {
-        if (typeof payload.verseId !== "string" || !UUID_REGEX.test(payload.verseId)) throw new Error("VANISHING_RECORDED invalid verseId");
+        if (typeof payload.verseId !== "string" || !payload.verseId.trim()) throw new Error("VANISHING_RECORDED invalid verseId");
         if (!isNonNegativeNumber(payload.score)) throw new Error("VANISHING_RECORDED invalid score");
         if (!isNonNegativeNumber(payload.xpEarned) || !Number.isInteger(payload.xpEarned)) throw new Error("VANISHING_RECORDED invalid xpEarned");
         if (!isMasteryLevel(payload.masteryLevel)) throw new Error("VANISHING_RECORDED invalid masteryLevel");
