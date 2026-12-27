@@ -5,6 +5,66 @@ const HEX_64_REGEX = /^[0-9a-f]{64}$/;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[4][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 /**
+ * Insert verse batch via Supabase RPC
+ */
+export async function secureBatchInsertUserVerses(
+  fencingToken: string,
+  batchId: string,
+  verses: Verse[]
+): Promise<number | null> {
+  if (!isSupabaseConfigured) {
+    return null;
+  }
+
+  if (typeof fencingToken !== "string" || !UUID_REGEX.test(fencingToken)) {
+    return null;
+  }
+
+  if (typeof batchId !== "string" || !UUID_REGEX.test(batchId)) {
+    return null;
+  }
+
+  if (!Array.isArray(verses) || verses.length < 1 || verses.length > 100) {
+    return null;
+  }
+
+  try {
+    const payloadVerses = verses.map((v) => ({
+      local_id: v.id,
+      reference: v.reference,
+      text: v.text,
+      translation: v.translation,
+      category: v.category,
+      mastery_level: v.masteryLevel,
+      correct_count: v.correctCount,
+      mistakes_count: v.mistakesCount,
+      last_practiced_at: v.lastPracticedAt,
+      ...(v.createdAt ? { created_at: v.createdAt } : {}),
+    }));
+
+    const { data, error } = await supabase.rpc("secure_batch_insert_user_verses", {
+      p_token: fencingToken,
+      p_batch_id: batchId,
+      p_verses: payloadVerses,
+    });
+
+    if (error) {
+      console.warn("[SupabaseSync] secure_batch_insert_user_verses RPC error:", error.message);
+      return null;
+    }
+
+    if (typeof data === "number" && Number.isInteger(data) && data >= 0) {
+      return data;
+    }
+
+    return null;
+  } catch (err) {
+    console.warn("[SupabaseSync] secure_batch_insert_user_verses exception:", err);
+    return null;
+  }
+}
+
+/**
  * Sync initial profile via Supabase RPC
  */
 export async function secureSyncProfile(
