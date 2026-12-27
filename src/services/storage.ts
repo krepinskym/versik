@@ -1206,6 +1206,100 @@ export async function saveInitialSyncLock(
 }
 
 /**
+ * Mark Initial Sync as completed into existing InitialSyncIntent with Web Lock protection.
+ */
+export async function markInitialSyncCompleted(
+  userId: string,
+  fencingToken: string
+): Promise<InitialSyncIntent | null> {
+  const performComplete = async (): Promise<InitialSyncIntent | null> => {
+    try {
+      if (typeof userId !== "string" || !UUID_REGEX.test(userId) ||
+          typeof fencingToken !== "string" || !UUID_REGEX.test(fencingToken)) {
+        return null;
+      }
+
+      const intent = loadInitialSyncIntent();
+      if (!intent) {
+        return null;
+      }
+
+      if (intent.userId !== userId) {
+        return null;
+      }
+
+      if (intent.fencingToken !== fencingToken) {
+        return null;
+      }
+
+      if (intent.status !== "in_progress") {
+        return null;
+      }
+
+      if (!intent.snapshot) {
+        return null;
+      }
+
+      if (intent.expectedBatchCount === null || intent.expectedBatchCount !== intent.batches.length) {
+        return null;
+      }
+
+      if (!areBatchesEqual(intent.snapshot.batches, intent.batches)) {
+        return null;
+      }
+
+      const origSecret = intent.secret;
+      const origUserId = intent.userId;
+      const origCreatedAt = intent.createdAt;
+      const origExpectedBatchCount = intent.expectedBatchCount;
+      const origBatches = intent.batches;
+      const origSnapshotJson = JSON.stringify(intent.snapshot);
+
+      const updatedIntent: InitialSyncIntent = {
+        ...intent,
+        status: "completed",
+      };
+
+      localStorage.setItem(INTENT_STORAGE_KEY, JSON.stringify(updatedIntent));
+
+      const verified = loadInitialSyncIntent();
+      if (!verified ||
+          verified.createdAt !== origCreatedAt ||
+          verified.secret !== origSecret ||
+          verified.userId !== origUserId ||
+          verified.fencingToken !== fencingToken ||
+          verified.status !== "completed" ||
+          verified.expectedBatchCount !== origExpectedBatchCount ||
+          !areBatchesEqual(verified.batches, origBatches) ||
+          !verified.snapshot ||
+          JSON.stringify(verified.snapshot) !== origSnapshotJson) {
+        return null;
+      }
+
+      return verified;
+    } catch {
+      return null;
+    }
+  };
+
+  if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
+    return null;
+  }
+
+  try {
+    return await navigator.locks.request(
+      "versik_intent_lock",
+      { mode: "exclusive" },
+      async () => {
+        return await performComplete();
+      }
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Calculate streak update based on today's date and return new streak + max streak update
  */
 export function calculateUpdatedStreak(
