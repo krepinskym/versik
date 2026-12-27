@@ -158,10 +158,7 @@ export function ProfileScreen() {
     }
   };
 
-  const handleClearSelectedFile = () => {
-    if (restoreInProgressRef.current) {
-      return;
-    }
+  const clearSelectedFileState = () => {
     fileReadGenerationRef.current++;
     setSelectedFileName(null);
     setImportValidationError(null);
@@ -171,6 +168,13 @@ export function ProfileScreen() {
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
+  };
+
+  const handleClearSelectedFile = () => {
+    if (restoreInProgressRef.current) {
+      return;
+    }
+    clearSelectedFileState();
   };
 
   const handleExecuteRestore = async () => {
@@ -193,7 +197,7 @@ export function ProfileScreen() {
       if (result.status === "success") {
         setInfoMessage("Záloha dat byla úspěšně obnovena.");
         setIsConfirmDialogOpen(false);
-        handleClearSelectedFile();
+        clearSelectedFileState();
       } else if (result.status === "invalid") {
         setErrorMessage("Vybraná záloha již není platná.");
         setIsConfirmDialogOpen(false);
