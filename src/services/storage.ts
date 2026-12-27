@@ -1468,7 +1468,7 @@ export async function markInitialSyncCompleted(
  */
 export async function runWithInitialSyncRestoreLock<T>(
   operation: () => Promise<T>
-): Promise<{ status: "safe"; result: T } | { status: "blocked" | "error" }> {
+): Promise<{ status: "safe"; result: T } | { status: "blocked" } | { status: "error" }> {
   if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
     return { status: "error" };
   }
