@@ -9,6 +9,7 @@ import {
   flushPersistenceQueue,
   validateImportedJsonState,
   replaceLocalStateSafe,
+  exportVersikStateJson,
   calculateUpdatedStreak,
   generateEventId,
   PersistenceSession,
@@ -81,6 +82,7 @@ export interface VersikContextValue {
     | { status: "conflict" }
     | { status: "error" | "no_web_locks" | "stale" | "blocked" }
   >;
+  exportJsonBackup: () => string;
 }
 
 const VersikContext = createContext<VersikContextValue | undefined>(undefined);
@@ -1251,6 +1253,10 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [updateState]);
 
+  const exportJsonBackup = useCallback((): string => {
+    return exportVersikStateJson(stateRef.current);
+  }, []);
+
   const isPersistenceBlocked = syncStatus === "error" || saveDisabledRef.current;
 
   const value = useMemo<VersikContextValue>(
@@ -1281,6 +1287,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       prepareLocalStateSnapshot,
       prepareInitialSyncSnapshot,
       restoreFromJson,
+      exportJsonBackup,
     }),
     [
       state.verses,
@@ -1308,6 +1315,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       prepareLocalStateSnapshot,
       prepareInitialSyncSnapshot,
       restoreFromJson,
+      exportJsonBackup,
     ]
   );
 
