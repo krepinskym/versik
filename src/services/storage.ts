@@ -627,7 +627,109 @@ export function loadLocalStateWithSession(storageKey: string = STORAGE_KEY): Loc
       return { state: fallbackState, session, status: "error" };
     }
 
-    if (!parsed || typeof parsed !== "object" || parsed.version !== CURRENT_VERSION) {
+    if (!parsed || typeof parsed !== "object") {
+      const session = createPersistenceSession(storageKey, raw, "error");
+      session.block();
+      return { state: fallbackState, session, status: "error" };
+    }
+
+    if (parsed.version === 2) {
+      const v2AllowedRootKeys = new Set(["version", "profile", "verses"]);
+      for (const rootKey of Object.keys(parsed)) {
+        if (!v2AllowedRootKeys.has(rootKey)) {
+          const session = createPersistenceSession(storageKey, raw, "error");
+          session.block();
+          return { state: fallbackState, session, status: "error" };
+        }
+      }
+
+      let profile: UserProfile;
+      let verses: Verse[];
+      let outbox: OutboxEvent[];
+      try {
+        profile = sanitizeProfile(parsed.profile);
+        verses = sanitizeVerses(parsed.verses);
+        outbox = sanitizeOutbox([]);
+      } catch {
+        const session = createPersistenceSession(storageKey, raw, "error");
+        session.block();
+        return { state: fallbackState, session, status: "error" };
+      }
+
+      const migratedState: VersikState = {
+        version: CURRENT_VERSION,
+        profile,
+        verses,
+        outbox,
+      };
+
+      let migratedJson: string;
+      try {
+        migratedJson = JSON.stringify(migratedState);
+      } catch {
+        const session = createPersistenceSession(storageKey, raw, "error");
+        session.block();
+        return { state: fallbackState, session, status: "error" };
+      }
+
+      let currentRawBeforeWrite: string | null = null;
+      try {
+        currentRawBeforeWrite = localStorage.getItem(storageKey);
+      } catch {
+        const session = createPersistenceSession(storageKey, raw, "error");
+        session.block();
+        return { state: fallbackState, session, status: "error" };
+      }
+
+      if (currentRawBeforeWrite !== raw) {
+        const session = createPersistenceSession(storageKey, raw, "error");
+        session.block();
+        return { state: fallbackState, session, status: "error" };
+      }
+
+      try {
+        localStorage.setItem(storageKey, migratedJson);
+      } catch {
+        let verifyAfterSet: string | null = null;
+        try {
+          verifyAfterSet = localStorage.getItem(storageKey);
+        } catch {
+          const session = createPersistenceSession(storageKey, raw, "error");
+          session.block();
+          return { state: fallbackState, session, status: "error" };
+        }
+
+        if (verifyAfterSet === raw || verifyAfterSet === migratedJson) {
+          if (verifyAfterSet === migratedJson) {
+            const session = createPersistenceSession(storageKey, migratedJson, "ready");
+            return { state: migratedState, session, status: "ready" };
+          }
+        }
+        const session = createPersistenceSession(storageKey, raw, "error");
+        session.block();
+        return { state: fallbackState, session, status: "error" };
+      }
+
+      let verifyJson: string | null = null;
+      try {
+        verifyJson = localStorage.getItem(storageKey);
+      } catch {
+        const session = createPersistenceSession(storageKey, raw, "error");
+        session.block();
+        return { state: fallbackState, session, status: "error" };
+      }
+
+      if (verifyJson !== migratedJson) {
+        const session = createPersistenceSession(storageKey, raw, "error");
+        session.block();
+        return { state: fallbackState, session, status: "error" };
+      }
+
+      const session = createPersistenceSession(storageKey, migratedJson, "ready");
+      return { state: migratedState, session, status: "ready" };
+    }
+
+    if (parsed.version !== CURRENT_VERSION) {
       const session = createPersistenceSession(storageKey, raw, "error");
       session.block();
       return { state: fallbackState, session, status: "error" };
