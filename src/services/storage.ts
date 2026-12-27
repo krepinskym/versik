@@ -1518,22 +1518,35 @@ export function generateEventId(): string {
 
 /**
  * Creates a validated JSON backup string of the complete VersikState.
- * Validates the state using strict sanitizers without modifying storage or app state.
+ * Validates the state structure, version, and content using strict sanitizers,
+ * but exports the original values unmodified upon successful validation.
  */
 export function exportVersikStateJson(state: VersikState): string {
   if (!state || typeof state !== "object" || Array.isArray(state)) {
     throw new Error("Invalid state: expected object");
   }
 
-  const profile = sanitizeProfile(state.profile);
-  const verses = sanitizeVerses(state.verses);
-  const outbox = sanitizeOutbox(state.outbox);
+  const allowedRootKeys = new Set(["version", "profile", "verses", "outbox"]);
+  for (const rootKey of Object.keys(state)) {
+    if (!allowedRootKeys.has(rootKey)) {
+      throw new Error(`Unexpected root key in state: ${rootKey}`);
+    }
+  }
+
+  if (state.version !== CURRENT_VERSION) {
+    throw new Error(`Invalid state version: ${state.version}. Expected ${CURRENT_VERSION}`);
+  }
+
+  // Validate using strict sanitizers (throws on invalid data)
+  sanitizeProfile(state.profile);
+  sanitizeVerses(state.verses);
+  sanitizeOutbox(state.outbox);
 
   const exportPayload: VersikState = {
     version: CURRENT_VERSION,
-    profile,
-    verses,
-    outbox,
+    profile: state.profile,
+    verses: state.verses,
+    outbox: state.outbox,
   };
 
   return JSON.stringify(exportPayload, null, 2);
