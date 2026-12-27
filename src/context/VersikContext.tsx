@@ -14,8 +14,9 @@ import {
   InitialSyncIntent,
   loadInitialSyncIntent,
   saveInitialSyncLock,
+  markInitialSyncCompleted,
 } from "@/services/storage";
-import { acquireInitialSyncLock, resumeInitialSyncLock } from "@/services/supabaseSync";
+import { acquireInitialSyncLock, resumeInitialSyncLock, transferInitialSyncSnapshot, completeInitialSync } from "@/services/supabaseSync";
 
 export interface NewVerseInput {
   reference: string;
@@ -236,59 +237,175 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 intent.expectedBatchCount !== null
               ) {
                 if (authUserIdRef.current === authUser.id) {
-                  const returnedToken = await resumeInitialSyncLock(
-                    intent.fencingToken,
-                    intent.secret,
-                    intent.expectedBatchCount
-                  );
+                  const alreadyCompleted = await completeInitialSync(intent.fencingToken);
 
                   if (authUserIdRef.current !== authUser.id) {
                     resolvePromise();
                     return;
                   }
 
-                  if (returnedToken === null) {
-                    setSyncStatus("error");
-                  } else {
-                    const savedIntent = await saveInitialSyncLock(authUser.id, returnedToken);
+                  if (alreadyCompleted) {
+                    let completedIntent = await markInitialSyncCompleted(authUser.id, intent.fencingToken);
 
                     if (authUserIdRef.current !== authUser.id) {
                       resolvePromise();
                       return;
                     }
 
-                    let isSuccess = false;
-                    if (
-                      savedIntent !== null &&
-                      savedIntent.userId === authUser.id &&
-                      savedIntent.fencingToken === returnedToken &&
-                      savedIntent.status === "in_progress" &&
-                      savedIntent.snapshot !== null &&
-                      savedIntent.expectedBatchCount === savedIntent.batches.length &&
-                      areBatchesEqual(savedIntent.snapshot.batches, savedIntent.batches)
-                    ) {
-                      isSuccess = true;
-                    } else {
-                      const fallbackIntent = loadInitialSyncIntent();
+                    if (completedIntent === null) {
+                      const fallbackCompleted = loadInitialSyncIntent();
                       if (authUserIdRef.current !== authUser.id) {
                         resolvePromise();
                         return;
                       }
                       if (
-                        fallbackIntent !== null &&
-                        fallbackIntent.userId === authUser.id &&
-                        fallbackIntent.fencingToken === returnedToken &&
-                        fallbackIntent.status === "in_progress" &&
-                        fallbackIntent.snapshot !== null &&
-                        fallbackIntent.expectedBatchCount === fallbackIntent.batches.length &&
-                        areBatchesEqual(fallbackIntent.snapshot.batches, fallbackIntent.batches)
+                        fallbackCompleted !== null &&
+                        fallbackCompleted.userId === authUser.id &&
+                        fallbackCompleted.fencingToken === intent.fencingToken &&
+                        fallbackCompleted.status === "completed" &&
+                        fallbackCompleted.snapshot !== null &&
+                        fallbackCompleted.expectedBatchCount === fallbackCompleted.batches.length &&
+                        areBatchesEqual(fallbackCompleted.snapshot.batches, fallbackCompleted.batches)
                       ) {
-                        isSuccess = true;
+                        completedIntent = fallbackCompleted;
                       }
                     }
 
-                    if (!isSuccess) {
+                    const isCompletedValid =
+                      completedIntent !== null &&
+                      completedIntent.userId === authUser.id &&
+                      completedIntent.fencingToken === intent.fencingToken &&
+                      completedIntent.status === "completed" &&
+                      completedIntent.snapshot !== null &&
+                      completedIntent.expectedBatchCount === completedIntent.batches.length &&
+                      areBatchesEqual(completedIntent.snapshot.batches, completedIntent.batches);
+
+                    if (isCompletedValid) {
+                      setSyncStatus("synced");
+                    } else {
                       setSyncStatus("error");
+                    }
+                  } else {
+                    const returnedToken = await resumeInitialSyncLock(
+                      intent.fencingToken,
+                      intent.secret,
+                      intent.expectedBatchCount
+                    );
+
+                    if (authUserIdRef.current !== authUser.id) {
+                      resolvePromise();
+                      return;
+                    }
+
+                    if (returnedToken === null) {
+                      setSyncStatus("error");
+                    } else {
+                      const savedIntent = await saveInitialSyncLock(authUser.id, returnedToken);
+
+                      if (authUserIdRef.current !== authUser.id) {
+                        resolvePromise();
+                        return;
+                      }
+
+                      let verifiedIntent: InitialSyncIntent | null = null;
+                      if (
+                        savedIntent !== null &&
+                        savedIntent.userId === authUser.id &&
+                        savedIntent.fencingToken === returnedToken &&
+                        savedIntent.status === "in_progress" &&
+                        savedIntent.snapshot !== null &&
+                        savedIntent.expectedBatchCount === savedIntent.batches.length &&
+                        areBatchesEqual(savedIntent.snapshot.batches, savedIntent.batches)
+                      ) {
+                        verifiedIntent = savedIntent;
+                      } else {
+                        const fallbackIntent = loadInitialSyncIntent();
+                        if (authUserIdRef.current !== authUser.id) {
+                          resolvePromise();
+                          return;
+                        }
+                        if (
+                          fallbackIntent !== null &&
+                          fallbackIntent.userId === authUser.id &&
+                          fallbackIntent.fencingToken === returnedToken &&
+                          fallbackIntent.status === "in_progress" &&
+                          fallbackIntent.snapshot !== null &&
+                          fallbackIntent.expectedBatchCount === fallbackIntent.batches.length &&
+                          areBatchesEqual(fallbackIntent.snapshot.batches, fallbackIntent.batches)
+                        ) {
+                          verifiedIntent = fallbackIntent;
+                        }
+                      }
+
+                      if (verifiedIntent === null || verifiedIntent.snapshot === null) {
+                        setSyncStatus("error");
+                      } else {
+                        const transferSuccess = await transferInitialSyncSnapshot(
+                          returnedToken,
+                          verifiedIntent.snapshot
+                        );
+
+                        if (authUserIdRef.current !== authUser.id) {
+                          resolvePromise();
+                          return;
+                        }
+
+                        if (!transferSuccess) {
+                          setSyncStatus("error");
+                        } else {
+                          const completionSuccess = await completeInitialSync(returnedToken);
+
+                          if (authUserIdRef.current !== authUser.id) {
+                            resolvePromise();
+                            return;
+                          }
+
+                          if (!completionSuccess) {
+                            setSyncStatus("error");
+                          } else {
+                            let completedIntent = await markInitialSyncCompleted(authUser.id, returnedToken);
+
+                            if (authUserIdRef.current !== authUser.id) {
+                              resolvePromise();
+                              return;
+                            }
+
+                            if (completedIntent === null) {
+                              const fallbackCompleted = loadInitialSyncIntent();
+                              if (authUserIdRef.current !== authUser.id) {
+                                resolvePromise();
+                                return;
+                              }
+                              if (
+                                fallbackCompleted !== null &&
+                                fallbackCompleted.userId === authUser.id &&
+                                fallbackCompleted.fencingToken === returnedToken &&
+                                fallbackCompleted.status === "completed" &&
+                                fallbackCompleted.snapshot !== null &&
+                                fallbackCompleted.expectedBatchCount === fallbackCompleted.batches.length &&
+                                areBatchesEqual(fallbackCompleted.snapshot.batches, fallbackCompleted.batches)
+                              ) {
+                                completedIntent = fallbackCompleted;
+                              }
+                            }
+
+                            const isCompletedValid =
+                              completedIntent !== null &&
+                              completedIntent.userId === authUser.id &&
+                              completedIntent.fencingToken === returnedToken &&
+                              completedIntent.status === "completed" &&
+                              completedIntent.snapshot !== null &&
+                              completedIntent.expectedBatchCount === completedIntent.batches.length &&
+                              areBatchesEqual(completedIntent.snapshot.batches, completedIntent.batches);
+
+                            if (isCompletedValid) {
+                              setSyncStatus("synced");
+                            } else {
+                              setSyncStatus("error");
+                            }
+                          }
+                        }
+                      }
                     }
                   }
                 }
