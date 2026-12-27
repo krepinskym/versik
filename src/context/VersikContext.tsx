@@ -499,6 +499,10 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return;
     }
 
+    if (isHydratingRef.current) {
+      return;
+    }
+
     if (saveDisabledRef.current) {
       return;
     }
