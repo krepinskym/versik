@@ -21,6 +21,7 @@ export interface PersistenceSession {
   block(): void;
   invalidatePendingWrites(): void;
   getGeneration(): number;
+  getStorageKey(): string;
 }
 
 export interface LocalStateLoadResult {
@@ -535,6 +536,7 @@ export function sanitizeOutbox(raw: unknown): OutboxEvent[] {
  * Creates a persistence session instance.
  */
 export function createPersistenceSession(
+  storageKey: string = STORAGE_KEY,
   initialBaseline: string | null = null,
   initialState: PersistenceSessionState = "uninitialized"
 ): PersistenceSession {
@@ -542,11 +544,12 @@ export function createPersistenceSession(
   let lastConfirmedJson: string | null = initialBaseline;
   let blocked = false;
   let generation = 0;
+  const boundStorageKey = storageKey;
 
   const init = () => {
     if (sessionState !== "uninitialized") return;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(boundStorageKey);
       if (raw !== null) {
         lastConfirmedJson = raw;
       } else {
@@ -586,6 +589,9 @@ export function createPersistenceSession(
       init();
       return generation;
     },
+    getStorageKey() {
+      return boundStorageKey;
+    },
   };
 }
 
@@ -593,7 +599,7 @@ export function createPersistenceSession(
  * Loads local state and session with strict version 3 and strict sanitization.
  * If any validation fails, preserves raw content and returns error status with blocked session.
  */
-export function loadLocalStateWithSession(): LocalStateLoadResult {
+export function loadLocalStateWithSession(storageKey: string = STORAGE_KEY): LocalStateLoadResult {
   let raw: string | null = null;
   const fallbackState: VersikState = {
     profile: { ...DEFAULT_PROFILE },
@@ -603,9 +609,9 @@ export function loadLocalStateWithSession(): LocalStateLoadResult {
   };
 
   try {
-    raw = localStorage.getItem(STORAGE_KEY);
+    raw = localStorage.getItem(storageKey);
     if (raw === null) {
-      const session = createPersistenceSession(null, "ready");
+      const session = createPersistenceSession(storageKey, null, "ready");
       return { state: fallbackState, session, status: "ready" };
     }
 
@@ -613,13 +619,13 @@ export function loadLocalStateWithSession(): LocalStateLoadResult {
     try {
       parsed = JSON.parse(raw);
     } catch {
-      const session = createPersistenceSession(raw, "error");
+      const session = createPersistenceSession(storageKey, raw, "error");
       session.block();
       return { state: fallbackState, session, status: "error" };
     }
 
     if (!parsed || typeof parsed !== "object" || parsed.version !== CURRENT_VERSION) {
-      const session = createPersistenceSession(raw, "error");
+      const session = createPersistenceSession(storageKey, raw, "error");
       session.block();
       return { state: fallbackState, session, status: "error" };
     }
@@ -635,10 +641,10 @@ export function loadLocalStateWithSession(): LocalStateLoadResult {
       version: CURRENT_VERSION,
     };
 
-    const session = createPersistenceSession(raw, "ready");
+    const session = createPersistenceSession(storageKey, raw, "ready");
     return { state, session, status: "ready" };
   } catch {
-    const session = createPersistenceSession(raw, "error");
+    const session = createPersistenceSession(storageKey, raw, "error");
     session.block();
     return { state: fallbackState, session, status: "error" };
   }
@@ -713,7 +719,7 @@ export function replaceLocalStateSafe(
 
           let currentJson: string | null = null;
           try {
-            currentJson = localStorage.getItem(STORAGE_KEY);
+            currentJson = localStorage.getItem(session.getStorageKey());
           } catch {
             return fail("error");
           }
@@ -731,11 +737,11 @@ export function replaceLocalStateSafe(
           }
 
           try {
-            localStorage.setItem(STORAGE_KEY, newJson);
+            localStorage.setItem(session.getStorageKey(), newJson);
           } catch (err) {
             let verifyJson: string | null = null;
             try {
-              verifyJson = localStorage.getItem(STORAGE_KEY);
+              verifyJson = localStorage.getItem(session.getStorageKey());
             } catch {
               return fail("error");
             }
@@ -754,7 +760,7 @@ export function replaceLocalStateSafe(
 
           let verifyJson: string | null = null;
           try {
-            verifyJson = localStorage.getItem(STORAGE_KEY);
+            verifyJson = localStorage.getItem(session.getStorageKey());
           } catch {
             return fail("error");
           }
@@ -838,7 +844,7 @@ export function saveLocalStateSafe(
 
           let currentJson: string | null = null;
           try {
-            currentJson = localStorage.getItem(STORAGE_KEY);
+            currentJson = localStorage.getItem(session.getStorageKey());
           } catch {
             return fail("error");
           }
@@ -850,7 +856,7 @@ export function saveLocalStateSafe(
           }
 
           try {
-            localStorage.setItem(STORAGE_KEY, newJson);
+            localStorage.setItem(session.getStorageKey(), newJson);
           } catch {
             return fail("error");
           }
