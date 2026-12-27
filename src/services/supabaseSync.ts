@@ -176,6 +176,48 @@ export async function heartbeatInitialSyncLock(fencingToken: string): Promise<bo
 }
 
 /**
+ * Safely resume or acquire initial sync fencing lock
+ */
+export async function resumeInitialSyncLock(
+  currentFencingToken: string,
+  secret: string,
+  expectedBatchCount: number
+): Promise<string | null> {
+  if (!isSupabaseConfigured) {
+    return null;
+  }
+
+  if (typeof currentFencingToken !== "string" || !UUID_REGEX.test(currentFencingToken)) {
+    return null;
+  }
+
+  if (typeof secret !== "string" || !HEX_64_REGEX.test(secret)) {
+    return null;
+  }
+
+  if (typeof expectedBatchCount !== "number" || !Number.isInteger(expectedBatchCount) || expectedBatchCount < 0 || expectedBatchCount > 1000) {
+    return null;
+  }
+
+  try {
+    const isAlive = await heartbeatInitialSyncLock(currentFencingToken);
+    if (isAlive) {
+      return currentFencingToken;
+    }
+
+    const newToken = await acquireInitialSyncLock(secret, expectedBatchCount);
+    if (newToken !== null && typeof newToken === "string" && UUID_REGEX.test(newToken)) {
+      return newToken;
+    }
+
+    return null;
+  } catch (err) {
+    console.warn("[SupabaseSync] resumeInitialSyncLock exception:", err);
+    return null;
+  }
+}
+
+/**
  * Acquire initial sync lock via Supabase RPC
  */
 export async function acquireInitialSyncLock(
