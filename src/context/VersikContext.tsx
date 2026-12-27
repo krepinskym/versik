@@ -1209,44 +1209,57 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     saveSequenceRef.current += 1;
 
     try {
-      sessionRef.current.invalidatePendingWrites();
-      await flushPersistenceQueue();
+      const lockResult = await runWithInitialSyncRestoreLock(async () => {
+        await flushPersistenceQueue();
 
-      if (
-        !isHydratingRef.current ||
-        saveDisabledRef.current ||
-        sessionRef.current.isBlocked() ||
-        sessionRef.current.getState() === "error"
-      ) {
+        if (
+          !isHydratingRef.current ||
+          saveDisabledRef.current ||
+          sessionRef.current.isBlocked() ||
+          sessionRef.current.getState() === "error"
+        ) {
+          return { status: "blocked" as const };
+        }
+
+        const expectedBaseline = sessionRef.current.getLastConfirmedJson();
+
+        const result = await replaceLocalStateSafe(
+          importedState,
+          sessionRef.current,
+          expectedBaseline
+        );
+
+        if (result.status === "success") {
+          updateState(() => importedState);
+          setSyncStatus("local");
+          return { status: "success" as const };
+        }
+
+        if (result.status === "conflict") {
+          return { status: "conflict" as const };
+        }
+
+        if (result.status === "stale") {
+          return { status: "stale" as const };
+        }
+
+        if (result.status === "no_web_locks") {
+          return { status: "no_web_locks" as const };
+        }
+
+        return { status: "error" as const };
+      });
+
+      if (lockResult.status === "blocked") {
         return { status: "blocked" };
       }
 
-      const expectedBaseline = sessionRef.current.getLastConfirmedJson();
-
-      const result = await replaceLocalStateSafe(
-        importedState,
-        sessionRef.current,
-        expectedBaseline
-      );
-
-      if (result.status === "success") {
-        updateState(() => importedState);
-        setSyncStatus("local");
-        return { status: "success" };
+      if (lockResult.status === "error") {
+        return { status: "error" };
       }
 
-      if (result.status === "conflict") {
-        return { status: "conflict" };
-      }
-
-      if (result.status === "stale") {
-        return { status: "stale" };
-      }
-
-      if (result.status === "no_web_locks") {
-        return { status: "no_web_locks" };
-      }
-
+      return lockResult.result;
+    } catch {
       return { status: "error" };
     } finally {
       isHydratingRef.current = false;

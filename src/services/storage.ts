@@ -1464,11 +1464,13 @@ export async function markInitialSyncCompleted(
 }
 
 /**
- * Check if restoring JSON state is safe regarding initial sync intent.
+ * Run operation under initial sync restore lock.
  */
-export async function checkInitialSyncRestoreSafety(): Promise<"safe" | "blocked" | "error"> {
+export async function runWithInitialSyncRestoreLock<T>(
+  operation: () => Promise<T>
+): Promise<{ status: "safe"; result: T } | { status: "blocked" | "error" }> {
   if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
-    return "error";
+    return { status: "error" };
   }
 
   try {
@@ -1479,34 +1481,38 @@ export async function checkInitialSyncRestoreSafety(): Promise<"safe" | "blocked
         try {
           const raw = localStorage.getItem(INTENT_STORAGE_KEY);
           if (raw === null) {
-            return "safe";
+            const result = await operation();
+            return { status: "safe", result };
           }
 
           const intent = loadInitialSyncIntent();
           if (intent === null) {
-            return "error";
+            return { status: "error" };
           }
 
           if (intent.status === "completed") {
-            return "safe";
+            const result = await operation();
+            return { status: "safe", result };
           }
 
           if (intent.status === "pending" && intent.snapshot === null) {
-            return "safe";
+            const result = await operation();
+            return { status: "safe", result };
           }
 
           if (intent.snapshot !== null || intent.status === "in_progress") {
-            return "blocked";
+            return { status: "blocked" };
           }
 
-          return "safe";
+          const result = await operation();
+          return { status: "safe", result };
         } catch {
-          return "error";
+          return { status: "error" };
         }
       }
     );
   } catch {
-    return "error";
+    return { status: "error" };
   }
 }
 
