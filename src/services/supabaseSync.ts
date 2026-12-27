@@ -5,6 +5,51 @@ const HEX_64_REGEX = /^[0-9a-f]{64}$/;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[4][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 /**
+ * Sync initial profile via Supabase RPC
+ */
+export async function secureSyncProfile(
+  fencingToken: string,
+  profile: UserProfile
+): Promise<boolean> {
+  if (!isSupabaseConfigured) {
+    return false;
+  }
+
+  if (typeof fencingToken !== "string" || !UUID_REGEX.test(fencingToken)) {
+    return false;
+  }
+
+  try {
+    const { data, error } = await supabase.rpc("secure_sync_profile", {
+      p_token: fencingToken,
+      p_hearts: profile.hearts,
+      p_max_hearts: profile.maxHearts,
+      p_xp: profile.xp,
+      p_streak: profile.streak,
+      p_max_streak: profile.maxStreak,
+      p_last_active_date: profile.lastActiveDate,
+      p_last_heart_refill_at: profile.lastHeartRefillAt,
+      p_daily_activity: profile.dailyActivity,
+      p_game_mode_stats: profile.gameModeStats,
+    });
+
+    if (error) {
+      console.warn("[SupabaseSync] secure_sync_profile RPC error:", error.message);
+      return false;
+    }
+
+    if (data === true) {
+      return true;
+    }
+
+    return false;
+  } catch (err) {
+    console.warn("[SupabaseSync] secure_sync_profile exception:", err);
+    return false;
+  }
+}
+
+/**
  * Send heartbeat to initial sync lock via Supabase RPC
  */
 export async function heartbeatInitialSyncLock(fencingToken: string): Promise<boolean> {
