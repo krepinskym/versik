@@ -1186,6 +1186,71 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return { added: newVerses.length, errors };
   }, [updateState]);
 
+  const restoreFromJson = useCallback(async (jsonText: string): Promise<
+    | { status: "success" }
+    | { status: "invalid" }
+    | { status: "conflict" }
+    | { status: "error" | "no_web_locks" | "stale" | "blocked" }
+  > => {
+    let importedState: VersikState;
+    try {
+      importedState = validateImportedJsonState(jsonText);
+    } catch {
+      return { status: "invalid" };
+    }
+
+    if (isHydratingRef.current) {
+      return { status: "blocked" };
+    }
+
+    isHydratingRef.current = true;
+    saveSequenceRef.current += 1;
+
+    try {
+      sessionRef.current.invalidatePendingWrites();
+      await flushPersistenceQueue();
+
+      if (
+        !isHydratingRef.current ||
+        saveDisabledRef.current ||
+        sessionRef.current.isBlocked() ||
+        sessionRef.current.getState() === "error"
+      ) {
+        return { status: "blocked" };
+      }
+
+      const expectedBaseline = sessionRef.current.getLastConfirmedJson();
+
+      const result = await replaceLocalStateSafe(
+        importedState,
+        sessionRef.current,
+        expectedBaseline
+      );
+
+      if (result.status === "success") {
+        updateState(() => importedState);
+        setSyncStatus("local");
+        return { status: "success" };
+      }
+
+      if (result.status === "conflict") {
+        return { status: "conflict" };
+      }
+
+      if (result.status === "stale") {
+        return { status: "stale" };
+      }
+
+      if (result.status === "no_web_locks") {
+        return { status: "no_web_locks" };
+      }
+
+      return { status: "error" };
+    } finally {
+      isHydratingRef.current = false;
+    }
+  }, [updateState]);
+
   const isPersistenceBlocked = syncStatus === "error" || saveDisabledRef.current;
 
   const value = useMemo<VersikContextValue>(
@@ -1215,6 +1280,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       importFromCsv,
       prepareLocalStateSnapshot,
       prepareInitialSyncSnapshot,
+      restoreFromJson,
     }),
     [
       state.verses,
@@ -1241,6 +1307,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       importFromCsv,
       prepareLocalStateSnapshot,
       prepareInitialSyncSnapshot,
+      restoreFromJson,
     ]
   );
 
