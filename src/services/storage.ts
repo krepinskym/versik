@@ -1515,3 +1515,26 @@ export function generateEventId(): string {
     return v.toString(16);
   });
 }
+
+/**
+ * Creates a validated JSON backup string of the complete VersikState.
+ * Validates the state using strict sanitizers without modifying storage or app state.
+ */
+export function exportVersikStateJson(state: VersikState): string {
+  if (!state || typeof state !== "object" || Array.isArray(state)) {
+    throw new Error("Invalid state: expected object");
+  }
+
+  const profile = sanitizeProfile(state.profile);
+  const verses = sanitizeVerses(state.verses);
+  const outbox = sanitizeOutbox(state.outbox);
+
+  const exportPayload: VersikState = {
+    version: CURRENT_VERSION,
+    profile,
+    verses,
+    outbox,
+  };
+
+  return JSON.stringify(exportPayload, null, 2);
+}
