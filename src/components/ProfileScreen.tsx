@@ -493,6 +493,11 @@ export function ProfileScreen() {
                   <dd className="font-bold text-slate-800">{syncStatus}</dd>
                 </div>
               </dl>
+              {!initialSyncDiagnostic.exists && syncStatus === "local" && (
+                <div className="mt-4 rounded-xl border border-amber-200 bg-amber-100/70 px-4 py-3 text-sm text-amber-900">
+                  Lokální data jsou dostupná, ale cloudová synchronizace nebyla dokončena. Data nebyla automaticky přenesena.
+                </div>
+              )}
             </CardContent>
           </Card>
         </div>

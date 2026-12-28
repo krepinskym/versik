@@ -221,7 +221,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           const intent = loadInitialSyncIntent();
           
           if (!intent) {
-            setSyncStatus("syncing");
+            setSyncStatus("local");
           } else {
             // Validate intent and snapshot structure
             let isValidIntent = true;
