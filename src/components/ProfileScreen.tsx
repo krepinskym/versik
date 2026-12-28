@@ -18,6 +18,51 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
+type CloudDiagnosticStep = "idle" | "preparing" | "profile" | "verses" | "evaluating" | "done" | "error";
+
+type CloudProfileDiagnostic = {
+  exists: boolean;
+  hearts: number | null;
+  maxHearts: number | null;
+  xp: number | null;
+  streak: number | null;
+  maxStreak: number | null;
+  lastActiveDate: string | null;
+  lastHeartRefillAt: string | null;
+  dailyActivity: unknown;
+  gameModeStats: unknown;
+  updatedAt: string | null;
+  initialSyncCompletedAt: string | null;
+  hasFencingToken: boolean;
+  lockTimestamp: string | null;
+  lockCurrentlyValid: boolean;
+};
+
+type CloudVerseDiagnostic = {
+  id: string;
+  localId: string | null;
+  reference: string | null;
+  text: string | null;
+  translation: string | null;
+  category: string | null;
+  masteryLevel: number | null;
+  correctCount: number | null;
+  mistakesCount: number | null;
+  reviewCount: number | null;
+  lastPracticedAt: string | null;
+  createdAt: string | null;
+};
+
+type CloudComparison = {
+  same: Array<{ localId: string; reference: string }>;
+  conflicts: Array<{ localId: string; reference: string; differences: string[] }>;
+  localOnly: Array<{ localId: string; reference: string }>;
+  cloudOnly: Array<{ localId: string; reference: string }>;
+};
+
+const cloudProfileSelect = "hearts,max_hearts,xp,streak,max_streak,last_active_date,last_heart_refill_at,daily_activity,game_mode_stats,updated_at,initial_sync_completed_at,initial_sync_fencing_token,initial_sync_lock_started_at";
+const cloudVersesSelect = "id,local_id,reference,text,translation,category,mastery_level,correct_count,mistakes_count,last_practiced_at,created_at,review_count";
+
 export function ProfileScreen() {
   const { user, authLoading, signOut, profile, verses, refreshProfile, prepareInitialSyncSnapshot, exportJsonBackup, restoreFromJson, syncStatus } = useVersik();
 
@@ -69,6 +114,152 @@ export function ProfileScreen() {
       };
     }
   })();
+
+  const [cloudDiagnosticStep, setCloudDiagnosticStep] = useState<CloudDiagnosticStep>("idle");
+  const [cloudDiagnosticError, setCloudDiagnosticError] = useState<string | null>(null);
+  const [cloudProfileDiagnostic, setCloudProfileDiagnostic] = useState<CloudProfileDiagnostic | null>(null);
+  const [cloudVersesDiagnostic, setCloudVersesDiagnostic] = useState<CloudVerseDiagnostic[] | null>(null);
+  const [cloudComparison, setCloudComparison] = useState<CloudComparison | null>(null);
+  const cloudLoadInProgressRef = useRef(false);
+
+  const compareCloudVerses = (cloudRows: CloudVerseDiagnostic[]): CloudComparison => {
+    const localById = new Map(verses.map((verse) => [verse.id, verse]));
+    const cloudByLocalId = new Map<string, CloudVerseDiagnostic>();
+    const same: CloudComparison["same"] = [];
+    const conflicts: CloudComparison["conflicts"] = [];
+    const localOnly: CloudComparison["localOnly"] = [];
+    const cloudOnly: CloudComparison["cloudOnly"] = [];
+
+    for (const cloudVerse of cloudRows) {
+      if (cloudVerse.localId && !cloudByLocalId.has(cloudVerse.localId)) {
+        cloudByLocalId.set(cloudVerse.localId, cloudVerse);
+      }
+    }
+
+    for (const localVerse of verses) {
+      const cloudVerse = cloudByLocalId.get(localVerse.id);
+      if (!cloudVerse) {
+        localOnly.push({ localId: localVerse.id, reference: localVerse.reference });
+        continue;
+      }
+
+      const differences: string[] = [];
+      const addDifference = (field: string, localValue: unknown, cloudValue: unknown) => {
+        differences.push(`${field}: lokálně ${String(localValue)} / cloud ${String(cloudValue)}`);
+      };
+      if (localVerse.reference !== cloudVerse.reference) addDifference("reference", localVerse.reference, cloudVerse.reference);
+      if (localVerse.text !== cloudVerse.text) addDifference("text", localVerse.text, cloudVerse.text);
+      if (localVerse.translation !== cloudVerse.translation) addDifference("translation", localVerse.translation, cloudVerse.translation);
+      if (localVerse.category !== cloudVerse.category) addDifference("category", localVerse.category, cloudVerse.category);
+      if (localVerse.masteryLevel !== cloudVerse.masteryLevel) addDifference("masteryLevel", localVerse.masteryLevel, cloudVerse.masteryLevel);
+      if (localVerse.correctCount !== cloudVerse.correctCount) addDifference("correctCount", localVerse.correctCount, cloudVerse.correctCount);
+      if (localVerse.mistakesCount !== cloudVerse.mistakesCount) addDifference("mistakesCount", localVerse.mistakesCount, cloudVerse.mistakesCount);
+      if (localVerse.lastPracticedAt !== cloudVerse.lastPracticedAt) addDifference("lastPracticedAt", localVerse.lastPracticedAt, cloudVerse.lastPracticedAt);
+      if (localVerse.createdAt !== undefined && cloudVerse.createdAt !== null && localVerse.createdAt !== cloudVerse.createdAt) addDifference("createdAt", localVerse.createdAt, cloudVerse.createdAt);
+
+      if (differences.length === 0) {
+        same.push({ localId: localVerse.id, reference: localVerse.reference });
+      } else {
+        conflicts.push({ localId: localVerse.id, reference: localVerse.reference, differences });
+      }
+    }
+
+    for (const cloudVerse of cloudRows) {
+      if (!cloudVerse.localId || !localById.has(cloudVerse.localId)) {
+        cloudOnly.push({ localId: cloudVerse.localId || "(prázdné local_id)", reference: cloudVerse.reference || "(chybí reference)" });
+      }
+    }
+
+    return { same, conflicts, localOnly, cloudOnly };
+  };
+
+  const handleLoadCloudData = async () => {
+    if (cloudLoadInProgressRef.current) return;
+
+    cloudLoadInProgressRef.current = true;
+    setCloudDiagnosticStep("preparing");
+    setCloudDiagnosticError(null);
+    setCloudProfileDiagnostic(null);
+    setCloudVersesDiagnostic(null);
+    setCloudComparison(null);
+
+    try {
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError || !session?.user?.id) {
+        throw new Error("Aktivní přihlášená session není dostupná.");
+      }
+
+      setCloudDiagnosticStep("profile");
+      const { data: profileRow, error: profileError } = await supabase
+        .from("profiles")
+        .select(cloudProfileSelect)
+        .eq("id", session.user.id)
+        .maybeSingle();
+
+      if (profileError) {
+        throw new Error("Cloudový profil se nepodařilo načíst.");
+      }
+
+      const lockTimestamp = profileRow?.initial_sync_lock_started_at ?? null;
+      const lockCurrentlyValid = typeof lockTimestamp === "string" &&
+        !Number.isNaN(Date.parse(lockTimestamp)) &&
+        Date.parse(lockTimestamp) > Date.now() - 60_000 &&
+        profileRow?.initial_sync_completed_at == null;
+
+      setCloudProfileDiagnostic({
+        exists: profileRow != null,
+        hearts: profileRow?.hearts ?? null,
+        maxHearts: profileRow?.max_hearts ?? null,
+        xp: profileRow?.xp ?? null,
+        streak: profileRow?.streak ?? null,
+        maxStreak: profileRow?.max_streak ?? null,
+        lastActiveDate: profileRow?.last_active_date ?? null,
+        lastHeartRefillAt: profileRow?.last_heart_refill_at ?? null,
+        dailyActivity: profileRow?.daily_activity ?? null,
+        gameModeStats: profileRow?.game_mode_stats ?? null,
+        updatedAt: profileRow?.updated_at ?? null,
+        initialSyncCompletedAt: profileRow?.initial_sync_completed_at ?? null,
+        hasFencingToken: profileRow?.initial_sync_fencing_token != null,
+        lockTimestamp,
+        lockCurrentlyValid,
+      });
+
+      setCloudDiagnosticStep("verses");
+      const { data: cloudRows, error: versesError } = await supabase
+        .from("user_verses")
+        .select(cloudVersesSelect)
+        .eq("user_id", session.user.id);
+
+      if (versesError) {
+        throw new Error("Cloudové verše se nepodařilo načíst.");
+      }
+
+      const normalizedCloudVerses: CloudVerseDiagnostic[] = (cloudRows ?? []).map((row) => ({
+        id: typeof row.id === "string" ? row.id : "(chybí id)",
+        localId: typeof row.local_id === "string" ? row.local_id : null,
+        reference: typeof row.reference === "string" ? row.reference : null,
+        text: typeof row.text === "string" ? row.text : null,
+        translation: typeof row.translation === "string" ? row.translation : null,
+        category: typeof row.category === "string" ? row.category : null,
+        masteryLevel: typeof row.mastery_level === "number" ? row.mastery_level : null,
+        correctCount: typeof row.correct_count === "number" ? row.correct_count : null,
+        mistakesCount: typeof row.mistakes_count === "number" ? row.mistakes_count : null,
+        reviewCount: typeof row.review_count === "number" ? row.review_count : null,
+        lastPracticedAt: typeof row.last_practiced_at === "string" ? row.last_practiced_at : null,
+        createdAt: typeof row.created_at === "string" ? row.created_at : null,
+      }));
+
+      setCloudDiagnosticStep("evaluating");
+      setCloudVersesDiagnostic(normalizedCloudVerses);
+      setCloudComparison(compareCloudVerses(normalizedCloudVerses));
+      setCloudDiagnosticStep("done");
+    } catch (error) {
+      setCloudDiagnosticError(error instanceof Error ? error.message : "Diagnostická data se nepodařilo načíst.");
+      setCloudDiagnosticStep("error");
+    } finally {
+      cloudLoadInProgressRef.current = false;
+    }
+  };
 
   // Auth form state
   const [isSignUp, setIsSignUp] = useState(false);
@@ -598,6 +789,173 @@ export function ProfileScreen() {
                   </tbody>
                 </table>
               </div>
+            </CardContent>
+          </Card>
+
+          <Card className="border-violet-200 bg-violet-50/40 shadow-sm rounded-3xl overflow-hidden">
+            <CardHeader className="p-6 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-violet-100 text-violet-700 flex items-center justify-center">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <div>
+                  <CardTitle className="text-lg font-bold text-slate-800">Diagnostika cloudových dat – READ ONLY</CardTitle>
+                  <CardDescription>Dotazy se spustí pouze po kliknutí a pouze čtou vlastní data.</CardDescription>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="p-6 pt-2 space-y-5">
+              <Button
+                type="button"
+                onClick={handleLoadCloudData}
+                disabled={cloudDiagnosticStep !== "idle" && cloudDiagnosticStep !== "done" && cloudDiagnosticStep !== "error"}
+                className="w-full h-11 rounded-2xl bg-violet-600 hover:bg-violet-700 text-white font-bold"
+              >
+                {cloudDiagnosticStep !== "idle" && cloudDiagnosticStep !== "done" && cloudDiagnosticStep !== "error"
+                  ? "Načítám cloudová data…"
+                  : "Načíst cloudová data"}
+              </Button>
+
+              {cloudDiagnosticStep !== "idle" && (
+                <div className="rounded-2xl border border-violet-100 bg-white/80 px-4 py-3 text-sm text-slate-700">
+                  Stav: {
+                    cloudDiagnosticStep === "preparing" ? "Připravuji dotazy."
+                      : cloudDiagnosticStep === "profile" ? "Načítám profil."
+                        : cloudDiagnosticStep === "verses" ? "Načítám cloudové verše."
+                          : cloudDiagnosticStep === "evaluating" ? "Vyhodnocuji výsledky."
+                            : cloudDiagnosticStep === "done" ? "Hotovo."
+                              : "Chyba."
+                  }
+                </div>
+              )}
+
+              {cloudDiagnosticError && (
+                <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+                  {cloudDiagnosticError}
+                </div>
+              )}
+
+              {cloudProfileDiagnostic && (
+                <div className="space-y-3">
+                  <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700">Cloudový profil</h3>
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Profil existuje</dt><dd className="font-bold text-slate-800">{cloudProfileDiagnostic.exists ? "Ano" : "Ne"}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Srdíčka</dt><dd className="font-bold text-slate-800">{cloudProfileDiagnostic.hearts ?? "—"} / {cloudProfileDiagnostic.maxHearts ?? "—"}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">XP</dt><dd className="font-bold text-slate-800">{cloudProfileDiagnostic.xp ?? "—"}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Streak</dt><dd className="font-bold text-slate-800">{cloudProfileDiagnostic.streak ?? "—"}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Max. streak</dt><dd className="font-bold text-slate-800">{cloudProfileDiagnostic.maxStreak ?? "—"}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Poslední aktivita</dt><dd className="font-bold text-slate-800 break-all">{cloudProfileDiagnostic.lastActiveDate ?? "—"}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Obnovení srdíček</dt><dd className="font-bold text-slate-800 break-all">{cloudProfileDiagnostic.lastHeartRefillAt ?? "—"}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Aktualizováno</dt><dd className="font-bold text-slate-800 break-all">{cloudProfileDiagnostic.updatedAt ?? "—"}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Initial Sync dokončen</dt><dd className="font-bold text-slate-800 break-all">{cloudProfileDiagnostic.initialSyncCompletedAt ?? "—"}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Fencing token</dt><dd className="font-bold text-slate-800">{cloudProfileDiagnostic.hasFencingToken ? "Existuje" : "Neexistuje"}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Lock timestamp</dt><dd className="font-bold text-slate-800 break-all">{cloudProfileDiagnostic.lockTimestamp ?? "—"}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Lock aktuálně platný</dt><dd className="font-bold text-slate-800">{cloudProfileDiagnostic.lockCurrentlyValid ? "Ano" : "Ne"}</dd></div>
+                  </dl>
+                  <details className="rounded-xl border border-violet-100 bg-white px-3 py-2 text-sm">
+                    <summary className="cursor-pointer font-semibold text-slate-700">Denní aktivita a statistiky režimů</summary>
+                    <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-words text-xs text-slate-600">{JSON.stringify({ daily_activity: cloudProfileDiagnostic.dailyActivity, game_mode_stats: cloudProfileDiagnostic.gameModeStats }, null, 2)}</pre>
+                  </details>
+                </div>
+              )}
+
+              {cloudVersesDiagnostic && (
+                <div className="space-y-3">
+                  <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700">Cloudové verše ({cloudVersesDiagnostic.length})</h3>
+                  <div className="overflow-x-auto rounded-2xl border border-violet-100 bg-white">
+                    <table className="min-w-[1200px] w-full text-left text-xs">
+                      <thead className="bg-violet-50 text-slate-600">
+                        <tr>
+                          <th className="px-3 py-3 font-bold">local_id</th>
+                          <th className="px-3 py-3 font-bold">Reference</th>
+                          <th className="px-3 py-3 font-bold">Překlad</th>
+                          <th className="px-3 py-3 font-bold">Kategorie</th>
+                          <th className="px-3 py-3 font-bold">Mastery</th>
+                          <th className="px-3 py-3 font-bold">Správně</th>
+                          <th className="px-3 py-3 font-bold">Chyby</th>
+                          <th className="px-3 py-3 font-bold">Review</th>
+                          <th className="px-3 py-3 font-bold">Poslední procvičení</th>
+                          <th className="px-3 py-3 font-bold">Vytvořeno</th>
+                          <th className="px-3 py-3 font-bold">Text</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-violet-50">
+                        {cloudVersesDiagnostic.map((verse, index) => {
+                          const isLocalIdEmpty = !verse.localId || verse.localId.trim() === "";
+                          const isTextEmpty = !verse.text || verse.text.trim() === "";
+                          const isReferenceEmpty = !verse.reference || verse.reference.trim() === "";
+                          const isTranslationEmpty = !verse.translation || verse.translation.trim() === "";
+                          const isMasteryInvalid = verse.masteryLevel === null || verse.masteryLevel < 1 || verse.masteryLevel > 5;
+                          return (
+                            <tr key={`${verse.id}-${index}`} className="text-slate-700">
+                              <td className="px-3 py-2 font-mono font-semibold">{verse.localId || "(prázdné)"}</td>
+                              <td className="px-3 py-2">{verse.reference || "(chybí)"}</td>
+                              <td className="px-3 py-2">{verse.translation || "(chybí)"}</td>
+                              <td className="px-3 py-2">{verse.category || "(chybí)"}</td>
+                              <td className={`px-3 py-2 ${isMasteryInvalid ? "text-rose-700 font-bold" : ""}`}>{verse.masteryLevel ?? "(chybí)"}</td>
+                              <td className="px-3 py-2">{verse.correctCount ?? "—"}</td>
+                              <td className="px-3 py-2">{verse.mistakesCount ?? "—"}</td>
+                              <td className="px-3 py-2">{verse.reviewCount ?? "—"}</td>
+                              <td className="px-3 py-2">{verse.lastPracticedAt ?? "—"}</td>
+                              <td className="px-3 py-2">{verse.createdAt ?? "—"}</td>
+                              <td className="px-3 py-2"><details><summary className={isTextEmpty ? "cursor-pointer text-rose-700 font-semibold" : "cursor-pointer text-violet-700"}>{isTextEmpty ? "Prázdný" : "Zobrazit"}</summary><p className="mt-2 max-w-sm whitespace-pre-wrap text-slate-700">{verse.text || "(chybí)"}</p></details></td>
+                              {(isLocalIdEmpty || isTextEmpty || isReferenceEmpty || isTranslationEmpty) && null}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  <p className="text-xs text-slate-500">Kontroly integrity: duplicitní local_id a souhrn neplatných polí jsou uvedeny níže.</p>
+                </div>
+              )}
+
+              {cloudVersesDiagnostic && (() => {
+                const seenLocalIds = new Set<string>();
+                let duplicateLocalIdCount = 0;
+                let emptyLocalIdCount = 0;
+                let emptyTextCount = 0;
+                let missingReferenceCount = 0;
+                let missingTranslationCount = 0;
+                let invalidMasteryCount = 0;
+
+                for (const verse of cloudVersesDiagnostic) {
+                  if (!verse.localId || verse.localId.trim() === "") emptyLocalIdCount += 1;
+                  else if (seenLocalIds.has(verse.localId)) duplicateLocalIdCount += 1;
+                  else seenLocalIds.add(verse.localId);
+                  if (!verse.text || verse.text.trim() === "") emptyTextCount += 1;
+                  if (!verse.reference || verse.reference.trim() === "") missingReferenceCount += 1;
+                  if (!verse.translation || verse.translation.trim() === "") missingTranslationCount += 1;
+                  if (verse.masteryLevel === null || verse.masteryLevel < 1 || verse.masteryLevel > 5) invalidMasteryCount += 1;
+                }
+
+                return (
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Neprázdné local_id</dt><dd className="font-bold text-slate-800">{cloudVersesDiagnostic.length - emptyLocalIdCount}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Duplicitní local_id</dt><dd className="font-bold text-slate-800">{duplicateLocalIdCount}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Prázdný local_id</dt><dd className="font-bold text-slate-800">{emptyLocalIdCount}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Prázdný text</dt><dd className="font-bold text-slate-800">{emptyTextCount}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Chybějící reference</dt><dd className="font-bold text-slate-800">{missingReferenceCount}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2"><dt className="text-slate-500">Chybějící překlad</dt><dd className="font-bold text-slate-800">{missingTranslationCount}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-white px-3 py-2 sm:col-span-2"><dt className="text-slate-500">Neplatné hodnoty</dt><dd className="font-bold text-slate-800">{invalidMasteryCount + emptyLocalIdCount + emptyTextCount + missingReferenceCount + missingTranslationCount}</dd></div>
+                  </dl>
+                );
+              })()}
+
+              {cloudComparison && (
+                <div className="space-y-3">
+                  <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700">Porovnání s lokální knihovnou</h3>
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                    <div className="rounded-xl border border-emerald-100 bg-emerald-50 px-3 py-2"><dt className="text-slate-600">Stejné ID a obsah</dt><dd className="font-bold text-emerald-800">{cloudComparison.same.length}</dd></div>
+                    <div className="rounded-xl border border-amber-100 bg-amber-50 px-3 py-2"><dt className="text-slate-600">Stejné ID, odlišný obsah</dt><dd className="font-bold text-amber-800">{cloudComparison.conflicts.length}</dd></div>
+                    <div className="rounded-xl border border-sky-100 bg-sky-50 px-3 py-2"><dt className="text-slate-600">Pouze lokální</dt><dd className="font-bold text-sky-800">{cloudComparison.localOnly.length}</dd></div>
+                    <div className="rounded-xl border border-violet-100 bg-violet-50 px-3 py-2"><dt className="text-slate-600">Pouze cloudové</dt><dd className="font-bold text-violet-800">{cloudComparison.cloudOnly.length}</dd></div>
+                  </dl>
+                  {cloudComparison.conflicts.length > 0 && <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"><strong>Konflikty:</strong> {cloudComparison.conflicts.map((item) => `${item.localId} (${item.differences.join(", ")})`).join("; ")}</div>}
+                  {cloudComparison.localOnly.length > 0 && <div className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900"><strong>Pouze lokální:</strong> {cloudComparison.localOnly.map((item) => `${item.localId} (${item.reference})`).join("; ")}</div>}
+                  {cloudComparison.cloudOnly.length > 0 && <div className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs text-violet-900"><strong>Pouze cloudové:</strong> {cloudComparison.cloudOnly.map((item) => `${item.localId} (${item.reference})`).join("; ")}</div>}
+                </div>
+              )}
             </CardContent>
           </Card>
         </div>
