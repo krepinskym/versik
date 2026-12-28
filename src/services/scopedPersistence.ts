@@ -1,21 +1,43 @@
 import type {
+  ConsistentStorageContext,
   IdentityFence,
   ScopedPersistenceResult,
   SessionFence,
   StorageContext,
+  StorageNamespace,
+  StorageOwner,
   TransitionMarker,
+  WritableStorageOwner,
 } from "@/types/identity";
-import { IDENTITY_MARKER_KEY, IDENTITY_OWNERSHIP_LOCK, type CurrentSession, type IdentityLockProvider, type IdentitySessionProvider, type IdentityStorageProvider } from "@/services/identityCoordinator";
+import {
+  IDENTITY_MARKER_KEY,
+  IDENTITY_OWNERSHIP_LOCK,
+  type CurrentSession,
+  type IdentityLockProvider,
+  type IdentitySessionProvider,
+  type IdentityStorageProvider,
+} from "@/services/identityCoordinator";
+import { createStorageNamespace, isValidSupabaseUserId } from "@/services/localNamespaces";
+import {
+  freezeConsistentStorageContext,
+  freezeIdentityFence,
+  freezeSessionFence,
+} from "@/types/identity";
+
+export interface ScopedPersistenceGenerationProvider {
+  getGeneration(): number;
+}
 
 export interface ScopedPersistenceDependencies {
   readonly storage: IdentityStorageProvider;
   readonly locks: IdentityLockProvider;
   readonly sessionProvider: IdentitySessionProvider;
+  readonly generationProvider: ScopedPersistenceGenerationProvider;
   readonly isContextCurrent: () => boolean;
 }
 
 export interface ScopedPersistenceSnapshot {
-  readonly context: StorageContext;
+  readonly context: ConsistentStorageContext;
   readonly storageKey: string;
   readonly sessionFence: SessionFence;
   readonly identityFence: IdentityFence;
@@ -40,12 +62,67 @@ function enqueueScoped<T>(task: () => Promise<T>): Promise<T> {
   return run;
 }
 
-function sameOwner(a: CurrentSession["owner"], b: SessionFence["owner"]): boolean {
+function sameOwner(a: WritableStorageOwner | null, b: WritableStorageOwner): boolean {
   if (a === null || a.kind !== b.kind) return false;
   if (a.kind === "authenticated" && b.kind === "authenticated") {
     return a.userId === b.userId;
   }
   return true;
+}
+
+function sameNamespace(a: StorageNamespace, b: StorageNamespace): boolean {
+  return a.kind === b.kind &&
+    a.stateKey === b.stateKey &&
+    a.initialSyncKey === b.initialSyncKey &&
+    a.writable === b.writable &&
+    (a.kind !== "authenticated" || (b.kind === "authenticated" && a.userId === b.userId));
+}
+
+function isConsistentWritableContext(
+  context: StorageContext,
+  sessionFence: SessionFence,
+  identityFence: IdentityFence
+): boolean {
+  if (context.owner.kind === "legacy_unknown" || context.namespace.kind === "legacy_unknown") {
+    return false;
+  }
+
+  if (!context.namespace.writable || !sameOwner(context.owner, sessionFence.owner) || !sameOwner(context.owner, identityFence.owner)) {
+    return false;
+  }
+
+  if (
+    context.owner.kind === "authenticated" &&
+    !isValidSupabaseUserId(context.owner.userId)
+  ) {
+    return false;
+  }
+
+  if (
+    sessionFence.owner.kind === "authenticated" &&
+    !isValidSupabaseUserId(sessionFence.owner.userId)
+  ) {
+    return false;
+  }
+
+  if (
+    identityFence.owner.kind === "authenticated" &&
+    !isValidSupabaseUserId(identityFence.owner.userId)
+  ) {
+    return false;
+  }
+
+  try {
+    return sameNamespace(context.namespace, createStorageNamespace(context.owner));
+  } catch {
+    return false;
+  }
+}
+
+function isValidIsoTimestamp(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const isoPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/;
+  return isoPattern.test(value) && Number.isFinite(Date.parse(value));
 }
 
 function parseStableMarker(raw: string | null): TransitionMarker | null {
@@ -56,15 +133,30 @@ function parseStableMarker(raw: string | null): TransitionMarker | null {
       marker.schemaVersion !== 1 ||
       typeof marker.revision !== "number" ||
       !Number.isInteger(marker.revision) ||
-      marker.revision < 0 ||
+      marker.revision < 1 ||
       typeof marker.transitionId !== "string" ||
-      typeof marker.startedAt !== "string" ||
-      typeof marker.updatedAt !== "string" ||
+      !marker.transitionId ||
+      !isValidIsoTimestamp(marker.startedAt) ||
+      !isValidIsoTimestamp(marker.updatedAt) ||
       marker.phase !== "stable"
     ) {
       return null;
     }
-    return marker as TransitionMarker;
+
+    const startedAt = Date.parse(marker.startedAt);
+    const updatedAt = Date.parse(marker.updatedAt);
+    if (!Number.isFinite(startedAt) || !Number.isFinite(updatedAt) || updatedAt < startedAt) {
+      return null;
+    }
+
+    return Object.freeze({
+      schemaVersion: 1,
+      revision: marker.revision,
+      transitionId: marker.transitionId,
+      phase: "stable",
+      startedAt: marker.startedAt,
+      updatedAt: marker.updatedAt,
+    });
   } catch {
     return null;
   }
@@ -75,32 +167,72 @@ function serializeResult(status: ScopedPersistenceResult["status"]): ScopedPersi
 }
 
 export function createScopedPersistenceSession(
-  context: StorageContext,
+  context: ConsistentStorageContext,
   sessionFence: SessionFence,
   identityFence: IdentityFence,
-  generation: number,
   expectedMarkerRevision: number,
   baseline: string | null,
   dependencies: ScopedPersistenceDependencies
 ): ScopedPersistenceSession {
-  if (!context.namespace.writable) {
-    throw new TypeError("A scoped persistence session requires a writable namespace");
+  if (!isConsistentWritableContext(context, sessionFence, identityFence)) {
+    throw new TypeError("Inconsistent writable storage context or identity fences");
   }
 
-  const storageKey = context.namespace.stateKey;
+  if (
+    typeof dependencies.isContextCurrent !== "function" ||
+    typeof dependencies.generationProvider?.getGeneration !== "function"
+  ) {
+    throw new TypeError("Scoped persistence requires context and generation providers");
+  }
+
+  const frozenContext = freezeConsistentStorageContext(context);
+  const frozenSessionFence = freezeSessionFence(sessionFence);
+  const frozenIdentityFence = freezeIdentityFence(identityFence);
+  let capturedGeneration: number;
+  try {
+    capturedGeneration = dependencies.generationProvider.getGeneration();
+  } catch {
+    throw new TypeError("Scoped persistence generation is unavailable");
+  }
+
+  if (!Number.isInteger(capturedGeneration) || capturedGeneration < 0) {
+    throw new TypeError("Scoped persistence generation is invalid");
+  }
+
+  const storageKey = frozenContext.namespace.stateKey;
   const captured: ScopedPersistenceSnapshot = Object.freeze({
-    context,
+    context: frozenContext,
     storageKey,
-    sessionFence,
-    identityFence,
-    generation,
+    sessionFence: frozenSessionFence,
+    identityFence: frozenIdentityFence,
+    generation: capturedGeneration,
     expectedMarkerRevision,
     baseline,
   });
   let invalidated = false;
 
+  const isCurrentContext = (): boolean => {
+    try {
+      return dependencies.isContextCurrent() === true;
+    } catch {
+      return false;
+    }
+  };
+
+  const currentGeneration = (): number | null => {
+    try {
+      const value = dependencies.generationProvider.getGeneration();
+      return Number.isInteger(value) && value >= 0 ? value : null;
+    } catch {
+      return null;
+    }
+  };
+
   const operation = (serializedState: string, operationBaseline: string | null): Promise<ScopedPersistenceResult> => {
-    if (invalidated || !dependencies.isContextCurrent?.()) {
+    if (invalidated || !isCurrentContext()) {
+      return Promise.resolve(serializeResult("stale"));
+    }
+    if (currentGeneration() !== captured.generation) {
       return Promise.resolve(serializeResult("stale"));
     }
     if (typeof serializedState !== "string") {
@@ -108,7 +240,7 @@ export function createScopedPersistenceSession(
     }
 
     return enqueueScoped(async () => {
-      if (invalidated || !dependencies.isContextCurrent?.()) {
+      if (invalidated || !isCurrentContext() || currentGeneration() !== captured.generation) {
         return serializeResult("stale");
       }
 
@@ -121,18 +253,23 @@ export function createScopedPersistenceSession(
           IDENTITY_OWNERSHIP_LOCK,
           { mode: "exclusive" },
           async () => {
-            if (invalidated || !dependencies.isContextCurrent?.()) {
+            if (invalidated || !isCurrentContext() || currentGeneration() !== captured.generation) {
               return serializeResult("stale");
             }
 
-            const marker = parseStableMarker(dependencies.storage.read(IDENTITY_MARKER_KEY));
+            let marker: TransitionMarker | null;
+            try {
+              marker = parseStableMarker(dependencies.storage.read(IDENTITY_MARKER_KEY));
+            } catch {
+              return serializeResult("error");
+            }
             if (marker === null || marker.revision !== captured.expectedMarkerRevision) {
               return serializeResult("blocked");
             }
 
             let currentSession: CurrentSession;
             try {
-              currentSession = await dependencies.sessionProvider.getCurrentSession();
+              currentSession = dependencies.sessionProvider.getCurrentSessionSnapshot();
             } catch {
               return serializeResult("blocked");
             }
@@ -143,7 +280,8 @@ export function createScopedPersistenceSession(
               currentSession.sessionGeneration !== captured.sessionFence.sessionGeneration ||
               !sameOwner(currentSession.owner, captured.identityFence.owner) ||
               invalidated ||
-              !dependencies.isContextCurrent?.()
+              !isCurrentContext() ||
+              currentGeneration() !== captured.generation
             ) {
               return serializeResult("stale");
             }
@@ -165,7 +303,8 @@ export function createScopedPersistenceSession(
 
             if (
               invalidated ||
-              !dependencies.isContextCurrent?.() ||
+              !isCurrentContext() ||
+              currentGeneration() !== captured.generation ||
               marker.revision !== captured.expectedMarkerRevision ||
               currentSession.sessionGeneration !== captured.sessionFence.sessionGeneration
             ) {
@@ -185,7 +324,7 @@ export function createScopedPersistenceSession(
           }
         );
 
-        if (result.status === "success" && (invalidated || !dependencies.isContextCurrent?.())) {
+        if (result.status === "success" && (invalidated || !isCurrentContext() || currentGeneration() !== captured.generation)) {
           return serializeResult("stale");
         }
         return result;
@@ -207,7 +346,7 @@ export function createScopedPersistenceSession(
       invalidated = true;
     },
     isStale() {
-      return invalidated || dependencies.isContextCurrent?.() === false;
+      return invalidated || !isCurrentContext() || currentGeneration() !== captured.generation;
     },
   };
 }

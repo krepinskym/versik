@@ -4,7 +4,6 @@ import type {
   IdentityFence,
   LockedIdentity,
   StorageContext,
-  StorageOwner,
   TransitionMarker,
   TransitionPhase,
   WritableStorageOwner,
@@ -21,7 +20,8 @@ export type CurrentSession = Readonly<{
 }>;
 
 export interface IdentitySessionProvider {
-  getCurrentSession(): Promise<CurrentSession>;
+  /** Must return a local in-memory snapshot synchronously; no network or async work is allowed. */
+  getCurrentSessionSnapshot(): CurrentSession;
 }
 
 export interface IdentityStorageProvider {
@@ -79,6 +79,12 @@ function sameOwner(a: WritableStorageOwner | null, b: WritableStorageOwner | nul
   return true;
 }
 
+function isValidIsoTimestamp(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const isoPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/;
+  return isoPattern.test(value) && Number.isFinite(Date.parse(value));
+}
+
 function parseMarker(raw: string | null): TransitionMarker | null {
   if (raw === null) return null;
   try {
@@ -92,8 +98,9 @@ function parseMarker(raw: string | null): TransitionMarker | null {
       !parsed.transitionId ||
       typeof parsed.phase !== "string" ||
       !["preparing", "draining", "authenticating", "committing", "stable", "locked"].includes(parsed.phase) ||
-      typeof parsed.startedAt !== "string" ||
-      typeof parsed.updatedAt !== "string"
+      !isValidIsoTimestamp(parsed.startedAt) ||
+      !isValidIsoTimestamp(parsed.updatedAt) ||
+      Date.parse(parsed.updatedAt) < Date.parse(parsed.startedAt)
     ) {
       return null;
     }
@@ -125,6 +132,13 @@ function makeMarker(
     startedAt,
     updatedAt,
   });
+}
+
+function isValidCurrentOwner(owner: WritableStorageOwner | null): owner is WritableStorageOwner {
+  return owner !== null && (
+    owner.kind === "anonymous" ||
+    isValidSupabaseUserId(owner.userId)
+  );
 }
 
 export class IdentityCoordinator {
@@ -165,7 +179,10 @@ export class IdentityCoordinator {
     });
     this.latestAuthEvent = record;
 
-    if (event !== "TOKEN_REFRESHED" || !sameOwner(this.owner, userId === null ? { kind: "anonymous" } : { kind: "authenticated", userId })) {
+    const eventOwner: WritableStorageOwner = userId === null
+      ? { kind: "anonymous" }
+      : { kind: "authenticated", userId };
+    if (event !== "TOKEN_REFRESHED" || !sameOwner(this.owner, eventOwner)) {
       this.locked = true;
     }
 
@@ -174,7 +191,7 @@ export class IdentityCoordinator {
   }
 
   async prepareTransition(): Promise<IdentityTransitionResult> {
-    if (!this.dependencies.locks || typeof this.dependencies.locks.request !== "function") {
+    if (typeof this.dependencies.locks?.request !== "function") {
       this.locked = true;
       return { status: "blocked" };
     }
@@ -206,7 +223,7 @@ export class IdentityCoordinator {
       return await this.dependencies.locks.request(
         IDENTITY_OWNERSHIP_LOCK,
         { mode: "exclusive" },
-        async () => {
+        () => {
           const marker = parseMarker(this.dependencies.storage.read(IDENTITY_MARKER_KEY));
           if (
             marker === null ||
@@ -218,11 +235,8 @@ export class IdentityCoordinator {
             return { status: "stale" };
           }
 
-          const session = await this.dependencies.sessionProvider.getCurrentSession();
-          if (
-            session.owner === null ||
-            (session.owner.kind === "authenticated" && !isValidSupabaseUserId(session.owner.userId))
-          ) {
+          const session = this.dependencies.sessionProvider.getCurrentSessionSnapshot();
+          if (!isValidCurrentOwner(session.owner)) {
             this.locked = true;
             return { status: "blocked" };
           }
@@ -256,7 +270,14 @@ export class IdentityCoordinator {
   }
 
   async recoverTransition(): Promise<IdentityTransitionResult> {
-    const marker = parseMarker(this.dependencies.storage.read(IDENTITY_MARKER_KEY));
+    let marker: TransitionMarker | null;
+    try {
+      marker = parseMarker(this.dependencies.storage.read(IDENTITY_MARKER_KEY));
+    } catch {
+      this.locked = true;
+      return { status: "error" };
+    }
+
     if (marker === null) {
       this.locked = true;
       return { status: "blocked" };

@@ -1,49 +1,75 @@
+export type AnonymousStorageOwner = Readonly<{
+  readonly kind: "anonymous";
+}>;
+
+export type AuthenticatedStorageOwner = Readonly<{
+  readonly kind: "authenticated";
+  readonly userId: string;
+}>;
+
+export type LegacyUnknownStorageOwner = Readonly<{
+  readonly kind: "legacy_unknown";
+}>;
+
 export type StorageOwner =
-  | {
-      readonly kind: "anonymous";
-    }
-  | {
-      readonly kind: "authenticated";
-      readonly userId: string;
-    }
-  | {
-      readonly kind: "legacy_unknown";
-    };
+  | AnonymousStorageOwner
+  | AuthenticatedStorageOwner
+  | LegacyUnknownStorageOwner;
 
 export type WritableStorageOwner =
-  | Extract<StorageOwner, { kind: "anonymous" }>
-  | Extract<StorageOwner, { kind: "authenticated" }>;
+  | AnonymousStorageOwner
+  | AuthenticatedStorageOwner;
 
-export type LockedIdentity = {
+export type LockedIdentity = Readonly<{
   readonly kind: "locked";
   readonly reason: "uncertain" | "transition" | "session_error" | "no_web_locks" | "stale";
-};
+}>;
+
+export type AnonymousStorageNamespace = Readonly<{
+  readonly kind: "anonymous";
+  readonly stateKey: "versik:v2:anonymous:state";
+  readonly initialSyncKey: "versik:v2:anonymous:initial-sync";
+  readonly writable: true;
+}>;
+
+export type AuthenticatedStorageNamespace = Readonly<{
+  readonly kind: "authenticated";
+  readonly userId: string;
+  readonly stateKey: `versik:v2:user:${string}:state`;
+  readonly initialSyncKey: `versik:v2:user:${string}:initial-sync`;
+  readonly writable: true;
+}>;
+
+export type LegacyStorageNamespace = Readonly<{
+  readonly kind: "legacy_unknown";
+  readonly stateKey: "versik_app_state_v1";
+  readonly initialSyncKey: "versik_initial_sync_v1";
+  readonly writable: false;
+}>;
 
 export type StorageNamespace =
-  | {
-      readonly kind: "anonymous";
-      readonly stateKey: "versik:v2:anonymous:state";
-      readonly initialSyncKey: "versik:v2:anonymous:initial-sync";
-      readonly writable: true;
-    }
-  | {
-      readonly kind: "authenticated";
-      readonly userId: string;
-      readonly stateKey: `versik:v2:user:${string}:state`;
-      readonly initialSyncKey: `versik:v2:user:${string}:initial-sync`;
-      readonly writable: true;
-    }
-  | {
-      readonly kind: "legacy_unknown";
-      readonly stateKey: "versik_app_state_v1";
-      readonly initialSyncKey: "versik_initial_sync_v1";
-      readonly writable: false;
-    };
+  | AnonymousStorageNamespace
+  | AuthenticatedStorageNamespace
+  | LegacyStorageNamespace;
 
 export type StorageContext = Readonly<{
   readonly owner: StorageOwner;
   readonly namespace: StorageNamespace;
 }>;
+
+export type ConsistentStorageContext =
+  | Readonly<{
+      readonly owner: AnonymousStorageOwner;
+      readonly namespace: AnonymousStorageNamespace;
+    }>
+  | Readonly<{
+      readonly owner: AuthenticatedStorageOwner;
+      readonly namespace: AuthenticatedStorageNamespace;
+    }>
+  | Readonly<{
+      readonly owner: LegacyUnknownStorageOwner;
+      readonly namespace: LegacyStorageNamespace;
+    }>;
 
 export type SessionFence = Readonly<{
   readonly sessionGeneration: string;
@@ -90,23 +116,63 @@ export type ScopedPersistenceResult = Readonly<{
   readonly status: "success" | "stale" | "blocked" | "conflict" | "error";
 }>;
 
+function cloneOwner(owner: StorageOwner): StorageOwner {
+  if (owner.kind === "authenticated") {
+    return Object.freeze({ kind: "authenticated", userId: owner.userId });
+  }
+  if (owner.kind === "anonymous") {
+    return Object.freeze({ kind: "anonymous" });
+  }
+  return Object.freeze({ kind: "legacy_unknown" });
+}
+
+function cloneNamespace(namespace: StorageNamespace): StorageNamespace {
+  if (namespace.kind === "authenticated") {
+    return Object.freeze({
+      kind: "authenticated",
+      userId: namespace.userId,
+      stateKey: namespace.stateKey,
+      initialSyncKey: namespace.initialSyncKey,
+      writable: true,
+    });
+  }
+  if (namespace.kind === "anonymous") {
+    return Object.freeze({
+      kind: "anonymous",
+      stateKey: namespace.stateKey,
+      initialSyncKey: namespace.initialSyncKey,
+      writable: true,
+    });
+  }
+  return Object.freeze({
+    kind: "legacy_unknown",
+    stateKey: namespace.stateKey,
+    initialSyncKey: namespace.initialSyncKey,
+    writable: false,
+  });
+}
+
 export function freezeStorageContext(context: StorageContext): StorageContext {
   return Object.freeze({
-    owner: Object.freeze(context.owner),
-    namespace: Object.freeze(context.namespace),
+    owner: cloneOwner(context.owner),
+    namespace: cloneNamespace(context.namespace),
   });
+}
+
+export function freezeConsistentStorageContext(context: ConsistentStorageContext): ConsistentStorageContext {
+  return freezeStorageContext(context) as ConsistentStorageContext;
 }
 
 export function freezeSessionFence(fence: SessionFence): SessionFence {
   return Object.freeze({
     sessionGeneration: fence.sessionGeneration,
-    owner: Object.freeze(fence.owner),
+    owner: cloneOwner(fence.owner) as WritableStorageOwner,
   });
 }
 
 export function freezeIdentityFence(fence: IdentityFence): IdentityFence {
   return Object.freeze({
     identityRevision: fence.identityRevision,
-    owner: Object.freeze(fence.owner),
+    owner: cloneOwner(fence.owner) as WritableStorageOwner,
   });
 }
