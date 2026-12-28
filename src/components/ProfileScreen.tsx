@@ -19,7 +19,34 @@ import {
 } from "@/components/ui/alert-dialog";
 
 export function ProfileScreen() {
-  const { user, authLoading, signOut, profile, refreshProfile, prepareInitialSyncSnapshot, exportJsonBackup, restoreFromJson } = useVersik();
+  const { user, authLoading, signOut, profile, refreshProfile, prepareInitialSyncSnapshot, exportJsonBackup, restoreFromJson, syncStatus } = useVersik();
+
+  const initialSyncDiagnostic = (() => {
+    try {
+      const rawIntent = localStorage.getItem("versik_initial_sync_v1");
+      const intent = loadInitialSyncIntent();
+      const batchCount = intent?.batches.length ?? null;
+      const expectedBatchCount = intent?.expectedBatchCount ?? null;
+
+      return {
+        exists: rawIntent !== null,
+        status: intent?.status ?? (rawIntent === null ? "none" : "invalid"),
+        hasSnapshot: intent?.snapshot !== null && intent?.snapshot !== undefined,
+        batchCount,
+        expectedBatchCount,
+        batchesMatchExpected: intent !== null && (expectedBatchCount === null || batchCount === expectedBatchCount),
+      };
+    } catch {
+      return {
+        exists: false,
+        status: "unavailable",
+        hasSnapshot: false,
+        batchCount: null,
+        expectedBatchCount: null,
+        batchesMatchExpected: false,
+      };
+    }
+  })();
 
   // Auth form state
   const [isSignUp, setIsSignUp] = useState(false);
@@ -421,6 +448,52 @@ export function ProfileScreen() {
                 Odhlásit se
               </Button>
             </CardFooter>
+          </Card>
+
+          <Card className="border-amber-200 bg-amber-50/40 shadow-sm rounded-3xl overflow-hidden">
+            <CardHeader className="p-6 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center">
+                  <AlertCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <CardTitle className="text-lg font-bold text-slate-800">Diagnostika Initial Sync</CardTitle>
+                  <CardDescription>Dočasný anonymizovaný přehled pouze pro diagnostiku.</CardDescription>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="p-6 pt-2">
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                <div className="flex items-center justify-between gap-4 rounded-xl bg-white/80 border border-amber-100 px-3 py-2">
+                  <dt className="text-slate-600">Intent existuje</dt>
+                  <dd className="font-bold text-slate-800">{initialSyncDiagnostic.exists ? "Ano" : "Ne"}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-4 rounded-xl bg-white/80 border border-amber-100 px-3 py-2">
+                  <dt className="text-slate-600">Status intentu</dt>
+                  <dd className="font-bold text-slate-800">{initialSyncDiagnostic.status}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-4 rounded-xl bg-white/80 border border-amber-100 px-3 py-2">
+                  <dt className="text-slate-600">Snapshot</dt>
+                  <dd className="font-bold text-slate-800">{initialSyncDiagnostic.hasSnapshot ? "Ano" : "Ne"}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-4 rounded-xl bg-white/80 border border-amber-100 px-3 py-2">
+                  <dt className="text-slate-600">Počet batchů</dt>
+                  <dd className="font-bold text-slate-800">{initialSyncDiagnostic.batchCount ?? "—"}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-4 rounded-xl bg-white/80 border border-amber-100 px-3 py-2">
+                  <dt className="text-slate-600">Očekávaný počet batchů</dt>
+                  <dd className="font-bold text-slate-800">{initialSyncDiagnostic.expectedBatchCount ?? "—"}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-4 rounded-xl bg-white/80 border border-amber-100 px-3 py-2">
+                  <dt className="text-slate-600">Počty souhlasí</dt>
+                  <dd className="font-bold text-slate-800">{initialSyncDiagnostic.batchesMatchExpected ? "Ano" : "Ne"}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-4 rounded-xl bg-white/80 border border-amber-100 px-3 py-2 sm:col-span-2">
+                  <dt className="text-slate-600">Aktuální syncStatus</dt>
+                  <dd className="font-bold text-slate-800">{syncStatus}</dd>
+                </div>
+              </dl>
+            </CardContent>
           </Card>
         </div>
       ) : (
