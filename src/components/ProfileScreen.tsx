@@ -19,7 +19,29 @@ import {
 } from "@/components/ui/alert-dialog";
 
 export function ProfileScreen() {
-  const { user, authLoading, signOut, profile, refreshProfile, prepareInitialSyncSnapshot, exportJsonBackup, restoreFromJson, syncStatus } = useVersik();
+  const { user, authLoading, signOut, profile, verses, refreshProfile, prepareInitialSyncSnapshot, exportJsonBackup, restoreFromJson, syncStatus } = useVersik();
+
+  const localVersesDiagnostic = (() => {
+    const seenIds = new Set<string>();
+    let invalidIdCount = 0;
+    let duplicateIdCount = 0;
+
+    for (const verse of verses) {
+      if (typeof verse.id !== "string" || verse.id.trim() === "") {
+        invalidIdCount += 1;
+      } else if (seenIds.has(verse.id)) {
+        duplicateIdCount += 1;
+      } else {
+        seenIds.add(verse.id);
+      }
+    }
+
+    return {
+      invalidIdCount,
+      duplicateIdCount,
+      problematicIdCount: invalidIdCount + duplicateIdCount,
+    };
+  })();
 
   const initialSyncDiagnostic = (() => {
     try {
@@ -498,6 +520,84 @@ export function ProfileScreen() {
                   Lokální data jsou dostupná, ale cloudová synchronizace nebyla dokončena. Data nebyla automaticky přenesena.
                 </div>
               )}
+            </CardContent>
+          </Card>
+
+          <Card className="border-sky-200 bg-sky-50/40 shadow-sm rounded-3xl overflow-hidden">
+            <CardHeader className="p-6 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-sky-100 text-sky-700 flex items-center justify-center">
+                  <FileText className="w-5 h-5" />
+                </div>
+                <div>
+                  <CardTitle className="text-lg font-bold text-slate-800">Diagnostika lokálních veršů</CardTitle>
+                  <CardDescription>Dočasný read-only přehled aktuální knihovny v aplikaci.</CardDescription>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="p-6 pt-2">
+              <dl className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm mb-5">
+                <div className="flex items-center justify-between gap-4 rounded-xl bg-white/80 border border-sky-100 px-3 py-2">
+                  <dt className="text-slate-600">Počet lokálních veršů</dt>
+                  <dd className="font-bold text-slate-800">{verses.length}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-4 rounded-xl bg-white/80 border border-sky-100 px-3 py-2">
+                  <dt className="text-slate-600">Neplatná ID</dt>
+                  <dd className="font-bold text-slate-800">{localVersesDiagnostic.invalidIdCount}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-4 rounded-xl bg-white/80 border border-sky-100 px-3 py-2">
+                  <dt className="text-slate-600">Duplicitní ID</dt>
+                  <dd className="font-bold text-slate-800">{localVersesDiagnostic.duplicateIdCount}</dd>
+                </div>
+              </dl>
+              <p className="mb-3 text-sm font-semibold text-slate-700">
+                Problematická ID celkem: {localVersesDiagnostic.problematicIdCount}
+              </p>
+              <div className="overflow-x-auto rounded-2xl border border-sky-100 bg-white">
+                <table className="min-w-[980px] w-full text-left text-xs">
+                  <thead className="bg-sky-50 text-slate-600">
+                    <tr>
+                      <th className="px-3 py-3 font-bold">ID</th>
+                      <th className="px-3 py-3 font-bold">Reference</th>
+                      <th className="px-3 py-3 font-bold">Překlad</th>
+                      <th className="px-3 py-3 font-bold">Kategorie</th>
+                      <th className="px-3 py-3 font-bold">Mastery</th>
+                      <th className="px-3 py-3 font-bold">Správně</th>
+                      <th className="px-3 py-3 font-bold">Chyby</th>
+                      <th className="px-3 py-3 font-bold">ID kontrola</th>
+                      <th className="px-3 py-3 font-bold">Text</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-sky-50">
+                    {verses.map((verse, index) => {
+                      const isInvalidId = typeof verse.id !== "string" || verse.id.trim() === "";
+                      const isDuplicateId = !isInvalidId && verses.findIndex((item) => item.id === verse.id) !== index;
+
+                      return (
+                        <tr key={`${verse.id}-${index}`} className="text-slate-700">
+                          <td className="px-3 py-2 font-mono font-semibold text-slate-800">{verse.id || "(neplatné)"}</td>
+                          <td className="px-3 py-2">{verse.reference}</td>
+                          <td className="px-3 py-2">{verse.translation}</td>
+                          <td className="px-3 py-2">{verse.category}</td>
+                          <td className="px-3 py-2">{verse.masteryLevel}</td>
+                          <td className="px-3 py-2">{verse.correctCount}</td>
+                          <td className="px-3 py-2">{verse.mistakesCount}</td>
+                          <td className="px-3 py-2">
+                            <span className={isInvalidId || isDuplicateId ? "text-rose-700 font-semibold" : "text-emerald-700"}>
+                              {isInvalidId ? "Neplatné ID" : isDuplicateId ? "Duplicitní ID" : "Platné"}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2">
+                            <span className={verse.text.trim() ? "text-emerald-700" : "text-rose-700 font-semibold"}>
+                              {verse.text.trim() ? "Ano" : "Ne"}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </CardContent>
           </Card>
         </div>
