@@ -34,14 +34,20 @@ class FakeLocalStorage {
 
 class ControlledLocks {
   private pending: Array<{
-    callback: () => Promise<unknown> | unknown;
+    name: string;
+    callback: (lock: { name: string } | null) => Promise<unknown> | unknown;
     resolve: (value: unknown) => void;
     reject: (reason?: unknown) => void;
   }> = [];
+  private waiters: Array<{
+    expectedSize: number;
+    resolve: () => void;
+  }> = [];
 
-  request(_name: string, _options: unknown, callback: () => Promise<unknown> | unknown) {
+  request(name: string, _options: unknown, callback: (lock: { name: string } | null) => Promise<unknown> | unknown) {
     return new Promise((resolve, reject) => {
-      this.pending.push({ callback, resolve, reject });
+      this.pending.push({ name, callback, resolve, reject });
+      this.notifyWaiters();
     });
   }
 
@@ -49,12 +55,26 @@ class ControlledLocks {
     return this.pending.length;
   }
 
+  waitForSize(expectedSize: number) {
+    if (this.pending.length >= expectedSize) return Promise.resolve();
+
+    return new Promise<void>((resolve) => {
+      this.waiters.push({ expectedSize, resolve });
+    });
+  }
+
+  private notifyWaiters() {
+    const ready = this.waiters.filter((waiter) => this.pending.length >= waiter.expectedSize);
+    this.waiters = this.waiters.filter((waiter) => this.pending.length < waiter.expectedSize);
+    for (const waiter of ready) waiter.resolve();
+  }
+
   async releaseNext() {
     const request = this.pending.shift();
     if (!request) throw new Error("No pending lock request");
 
     try {
-      request.resolve(await request.callback());
+      request.resolve(await request.callback({ name: request.name }));
     } catch (error) {
       request.reject(error);
     }
@@ -139,13 +159,11 @@ describe("local persistence", () => {
     const first = saveLocalStateSafe(makeState(10), firstSession);
     const second = saveLocalStateSafe(makeState(20), secondSession);
 
-    await Promise.resolve();
-    await Promise.resolve();
+    await locks.waitForSize(1);
     expect(locks.size).toBe(1);
 
     await locks.releaseNext();
-    await Promise.resolve();
-    await Promise.resolve();
+    await locks.waitForSize(1);
     expect(locks.size).toBe(1);
 
     await locks.releaseNext();
