@@ -1,13 +1,13 @@
 import React from "react";
 import { useVersik } from "@/context/VersikContext";
 import { Button } from "@/components/ui/button";
-import { BookOpen, Sparkles, Plus, Award, BarChart2, User, Play, Bookmark } from "lucide-react";
+import { BookOpen, Sparkles, Plus, Award, BarChart2, User, Play, Bookmark, type LucideIcon } from "lucide-react";
 
-export function SimpleScreen({ title, description, icon: Icon, actionLabel, onAction }: { 
-  title: string; 
-  description: string; 
-  icon: any; 
-  actionLabel?: string; 
+export function SimpleScreen({ title, description, icon: Icon, actionLabel, onAction }: {
+  title: string;
+  description: string;
+  icon: LucideIcon;
+  actionLabel?: string;
   onAction?: () => void;
 }) {
   return (

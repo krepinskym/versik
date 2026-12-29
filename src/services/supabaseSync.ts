@@ -5,6 +5,19 @@ import type { InitialSyncSnapshot } from "@/services/storage";
 const HEX_64_REGEX = /^[0-9a-f]{64}$/;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[4][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+type RemoteVerseRow = {
+  id: string;
+  reference: string;
+  text: string;
+  translation?: string | null;
+  category?: string | null;
+  mastery_level?: number | null;
+  review_count?: number | null;
+  mistakes_count?: number | null;
+  last_practiced_at?: string | null;
+  created_at?: string | null;
+};
+
 /**
  * Transfer entire InitialSyncSnapshot to Supabase
  */
@@ -388,7 +401,7 @@ export async function fetchRemoteVerses(): Promise<Verse[] | null> {
       return null;
     }
 
-    return data.map((row: any) => ({
+    return data.map((row: RemoteVerseRow) => ({
       id: row.id,
       reference: row.reference,
       text: row.text,

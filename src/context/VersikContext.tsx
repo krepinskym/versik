@@ -862,7 +862,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [captureOperationContext, isOperationContextActive, prepareLocalStateSnapshot]);
 
   // Helper to append outbox event with single generated event_id
-  const createOutboxEvent = (type: OutboxEventType, payload: Record<string, any>, createdAtIso?: string): OutboxEvent => ({
+  const createOutboxEvent = (type: OutboxEventType, payload: Record<string, unknown>, createdAtIso?: string): OutboxEvent => ({
     event_id: generateEventId(),
     event_type: type,
     created_at: createdAtIso || new Date().toISOString(),

@@ -55,7 +55,7 @@ export interface OutboxEvent {
   event_id: string; // stabilní unikátní event_id (UUID v4)
   event_type: OutboxEventType;
   created_at: string; // ISO timestamp
-  payload: Record<string, any>;
+  payload: Record<string, unknown>;
   status: "pending" | "processing" | "synced" | "failed";
 }
 

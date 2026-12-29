@@ -1,4 +1,4 @@
-import { Verse, UserProfile, VersikState, OutboxEvent, OutboxEventType } from "@/types/versik";
+import { Verse, UserProfile, VersikState, OutboxEvent, OutboxEventType, DailyActivityItem, GameModeStats } from "@/types/versik";
 import { DEFAULT_PROFILE, DEFAULT_VERSES } from "@/data/defaultVerses";
 import type { AccountNamespace } from "@/services/accountIdentity";
 
@@ -66,7 +66,7 @@ const HEX_64_REGEX = /^[0-9a-f]{64}$/;
 // Strict ISO 8601 regex: YYYY-MM-DDThh:mm:ss(.sss)?(Z|[+-]\d{2}:?\d{2})
 const STRICT_ISO_REGEX = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})$/;
 
-function isValidDateStr(val: unknown): boolean {
+function isValidDateStr(val: unknown): val is string {
   if (typeof val !== "string" || !DATE_REGEX.test(val)) return false;
   const parts = val.split("-");
   const year = parseInt(parts[0], 10);
@@ -76,7 +76,7 @@ function isValidDateStr(val: unknown): boolean {
   return d.getFullYear() === year && d.getMonth() === month - 1 && d.getDate() === day;
 }
 
-function isValidIsoDateStr(val: unknown): boolean {
+function isValidIsoDateStr(val: unknown): val is string {
   if (typeof val !== "string") return false;
   const match = val.match(STRICT_ISO_REGEX);
   if (!match) return false;
@@ -131,15 +131,15 @@ function isValidIsoDateStr(val: unknown): boolean {
   return true;
 }
 
-function isNonNegativeNumber(val: unknown): boolean {
+function isNonNegativeNumber(val: unknown): val is number {
   return typeof val === "number" && !isNaN(val) && isFinite(val) && val >= 0;
 }
 
-function isPositiveInteger(val: unknown): boolean {
+function isPositiveInteger(val: unknown): val is number {
   return typeof val === "number" && !isNaN(val) && isFinite(val) && Number.isInteger(val) && val > 0;
 }
 
-function isMasteryLevel(val: unknown): boolean {
+function isMasteryLevel(val: unknown): val is number {
   return typeof val === "number" && !isNaN(val) && isFinite(val) && Number.isInteger(val) && val >= 1 && val <= 5;
 }
 
@@ -150,7 +150,7 @@ function sanitizeVerseItem(item: unknown): Verse {
   if (!item || typeof item !== "object" || Array.isArray(item)) {
     throw new Error("Invalid verse item: not an object");
   }
-  const v = item as any;
+  const v = item as Partial<Verse> & Record<string, unknown>;
 
   if (typeof v.id !== "string" || !v.id.trim()) {
     throw new Error("Verse missing or invalid id");
@@ -267,7 +267,7 @@ export function sanitizeProfile(raw: unknown): UserProfile {
     throw new Error("Profile dailyActivity is missing or invalid");
   }
 
-  const dailyActivity: Record<string, any> = {};
+  const dailyActivity: Record<string, DailyActivityItem> = {};
   for (const [dateKey, val] of Object.entries(p.dailyActivity)) {
     if (!isValidDateStr(dateKey)) {
       throw new Error(`Invalid dailyActivity date key: ${dateKey}`);
@@ -275,7 +275,7 @@ export function sanitizeProfile(raw: unknown): UserProfile {
     if (!val || typeof val !== "object" || Array.isArray(val)) {
       throw new Error(`Invalid dailyActivity item for date: ${dateKey}`);
     }
-    const item = val as any;
+    const item = val as DailyActivityItem & Record<string, unknown>;
     if (item.date !== dateKey || !isValidDateStr(item.date)) {
       throw new Error(`Invalid dailyActivity item date property for key: ${dateKey}`);
     }
@@ -311,7 +311,7 @@ export function sanitizeProfile(raw: unknown): UserProfile {
   if (!p.gameModeStats || typeof p.gameModeStats !== "object" || Array.isArray(p.gameModeStats)) {
     throw new Error("Profile gameModeStats is missing or invalid");
   }
-  const gm = p.gameModeStats as any;
+  const gm = p.gameModeStats as GameModeStats & Record<string, unknown>;
   if (!isNonNegativeNumber(gm.order) || !Number.isInteger(gm.order) ||
       !isNonNegativeNumber(gm.blanks) || !Number.isInteger(gm.blanks) ||
       !isNonNegativeNumber(gm.quiz) || !Number.isInteger(gm.quiz) ||
@@ -357,11 +357,11 @@ export function sanitizeProfile(raw: unknown): UserProfile {
 /**
  * Strict Outbox validation per event_type payload
  */
-function sanitizeOutboxPayload(eventType: OutboxEventType, payload: unknown): Record<string, any> {
+function sanitizeOutboxPayload(eventType: OutboxEventType, payload: unknown): Record<string, unknown> {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw new Error(`Payload for ${eventType} must be an object`);
   }
-  const p = payload as any;
+  const p = payload as Record<string, unknown>;
 
   switch (eventType) {
     case "STREAK_TOUCHED": {
@@ -394,7 +394,7 @@ function sanitizeOutboxPayload(eventType: OutboxEventType, payload: unknown): Re
         if ((uk === "correctCount" || uk === "mistakesCount") && (!isNonNegativeNumber(uv) || !Number.isInteger(uv))) throw new Error(`VERSE_UPDATED invalid update ${uk}`);
         if (uk === "lastPracticedAt" && uv !== null && !isValidIsoDateStr(uv)) throw new Error("VERSE_UPDATED invalid update lastPracticedAt");
         if (uk === "createdAt" && uv !== undefined && !isValidIsoDateStr(uv)) throw new Error("VERSE_UPDATED invalid update createdAt");
-        (updates as any)[uk] = uv;
+        updates[uk as keyof Verse] = uv as never;
       }
 
       if (Object.keys(p).length !== 2) throw new Error("VERSE_UPDATED unexpected payload keys");
@@ -480,7 +480,7 @@ export function sanitizeOutbox(raw: unknown): OutboxEvent[] {
     "STATE_RESET",
   ];
 
-  const validStatuses = ["pending", "processing", "synced", "failed"];
+  const validStatuses: OutboxEvent["status"][] = ["pending", "processing", "synced", "failed"];
   const sanitized: OutboxEvent[] = [];
   const seenEventIds = new Set<string>();
 
@@ -488,7 +488,7 @@ export function sanitizeOutbox(raw: unknown): OutboxEvent[] {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw new Error("Invalid outbox item: not an object");
     }
-    const e = item as any;
+    const e = item as Record<string, unknown>;
 
     if (typeof e.event_id !== "string" || !UUID_REGEX.test(e.event_id)) {
       throw new Error("Outbox event missing or invalid event_id UUID");
@@ -505,11 +505,11 @@ export function sanitizeOutbox(raw: unknown): OutboxEvent[] {
     if (!isValidIsoDateStr(e.created_at)) {
       throw new Error("Outbox event has invalid created_at ISO datetime");
     }
-    if (!validStatuses.includes(e.status)) {
+    if (typeof e.status !== "string" || !validStatuses.includes(e.status as OutboxEvent["status"])) {
       throw new Error(`Unknown outbox status: ${e.status}`);
     }
 
-    let status = e.status;
+    let status = e.status as OutboxEvent["status"];
     if (status === "processing") {
       status = "pending";
     }
@@ -622,7 +622,7 @@ export function loadLocalStateWithSession(namespace: AccountNamespace): LocalSta
       return { state: fallbackState, session, status: "ready" };
     }
 
-    let parsed: any;
+    let parsed: Record<string, unknown>;
     try {
       parsed = JSON.parse(raw);
     } catch {
@@ -910,7 +910,7 @@ function sanitizeInitialBatches(raw: unknown): InitialSyncBatch[] {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw new Error("Invalid batch item: not an object");
     }
-    const b = item as any;
+    const b = item as Record<string, unknown>;
     if (typeof b.batchId !== "string" || !UUID_REGEX.test(b.batchId)) {
       throw new Error("Batch missing or invalid batchId UUID");
     }
@@ -961,7 +961,7 @@ function sanitizeInitialSnapshot(raw: unknown): InitialSyncSnapshot {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("Invalid snapshot format: not an object");
   }
-  const s = raw as any;
+  const s = raw as Record<string, unknown>;
   const profile = sanitizeProfile(s.profile);
   const verses = sanitizeVerses(s.verses);
   
@@ -1001,7 +1001,7 @@ function sanitizeInitialSnapshot(raw: unknown): InitialSyncSnapshot {
     throw new Error("Invalid lastIncludedEventId");
   }
 
-  const lastIncludedEventId: string | null = s.lastIncludedEventId;
+  const lastIncludedEventId: string | null = s.lastIncludedEventId as string | null;
 
   return {
     profile,
@@ -1038,7 +1038,7 @@ export function loadInitialSyncIntent(intentStorageKey: string): InitialSyncInte
     raw = localStorage.getItem(intentStorageKey);
     if (raw === null) return null;
 
-    let parsed: any;
+    let parsed: Record<string, unknown>;
     try {
       parsed = JSON.parse(raw);
     } catch {
@@ -1070,9 +1070,10 @@ export function loadInitialSyncIntent(intentStorageKey: string): InitialSyncInte
     }
 
     const validStatuses: InitialSyncStatus[] = ["pending", "in_progress", "completed"];
-    if (typeof parsed.status !== "string" || !validStatuses.includes(parsed.status)) {
+    if (typeof parsed.status !== "string" || !validStatuses.includes(parsed.status as InitialSyncStatus)) {
       return null;
     }
+    const status = parsed.status as InitialSyncStatus;
 
     if (parsed.expectedBatchCount !== null) {
       if (!isNonNegativeNumber(parsed.expectedBatchCount) || !Number.isInteger(parsed.expectedBatchCount) || parsed.expectedBatchCount > 1000) {
@@ -1111,13 +1112,13 @@ export function loadInitialSyncIntent(intentStorageKey: string): InitialSyncInte
     }
 
     return {
-      secret: parsed.secret,
-      userId: parsed.userId,
+      secret: parsed.secret as string,
+      userId: parsed.userId as string | null,
       fencingToken,
-      createdAt: parsed.createdAt,
-      expectedBatchCount: parsed.expectedBatchCount,
+      createdAt: parsed.createdAt as string,
+      expectedBatchCount: parsed.expectedBatchCount as number | null,
       batches,
-      status: parsed.status,
+      status,
       snapshot,
     };
   } catch {
@@ -1606,7 +1607,7 @@ export function validateImportedJsonState(rawText: string): VersikState {
     throw new Error("Invalid import: rawText must be a string");
   }
 
-  let parsed: any;
+  let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(rawText);
   } catch {
@@ -1637,7 +1638,7 @@ export function validateImportedJsonState(rawText: string): VersikState {
   }
 
   // Non-destructive profile validation
-  const p = parsed.profile;
+  const p = parsed.profile as Partial<UserProfile>;
   if (!p || typeof p !== "object" || Array.isArray(p)) {
     throw new Error("Invalid profile: not an object");
   }
@@ -1675,7 +1676,7 @@ export function validateImportedJsonState(rawText: string): VersikState {
     if (!val || typeof val !== "object" || Array.isArray(val)) {
       throw new Error(`Invalid dailyActivity item for date: ${dateKey}`);
     }
-    const item = val as any;
+    const item = val as DailyActivityItem & Record<string, unknown>;
     if (item.date !== dateKey || !isValidDateStr(item.date)) {
       throw new Error(`Invalid dailyActivity item date property for key: ${dateKey}`);
     }
@@ -1701,7 +1702,7 @@ export function validateImportedJsonState(rawText: string): VersikState {
   if (!p.gameModeStats || typeof p.gameModeStats !== "object" || Array.isArray(p.gameModeStats)) {
     throw new Error("Profile gameModeStats is missing or invalid");
   }
-  const gm = p.gameModeStats as any;
+  const gm = p.gameModeStats as GameModeStats & Record<string, unknown>;
   if (!isNonNegativeNumber(gm.order) || !Number.isInteger(gm.order) ||
       !isNonNegativeNumber(gm.blanks) || !Number.isInteger(gm.blanks) ||
       !isNonNegativeNumber(gm.quiz) || !Number.isInteger(gm.quiz) ||
@@ -1730,7 +1731,7 @@ export function validateImportedJsonState(rawText: string): VersikState {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw new Error("Invalid verse item: not an object");
     }
-    const v = item as any;
+    const v = item as Record<string, unknown>;
     if (typeof v.id !== "string" || !v.id.trim()) {
       throw new Error("Verse missing or invalid id");
     }
@@ -1789,14 +1790,14 @@ export function validateImportedJsonState(rawText: string): VersikState {
     "HEART_USED",
     "STATE_RESET",
   ];
-  const validStatuses = ["pending", "processing", "synced", "failed"];
+  const validStatuses: OutboxEvent["status"][] = ["pending", "processing", "synced", "failed"];
   const seenEventIds = new Set<string>();
 
   for (const item of parsed.outbox) {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw new Error("Invalid outbox item: not an object");
     }
-    const e = item as any;
+    const e = item as Record<string, unknown>;
 
     if (typeof e.event_id !== "string" || !UUID_REGEX.test(e.event_id)) {
       throw new Error("Outbox event missing or invalid event_id UUID");
@@ -1809,20 +1810,21 @@ export function validateImportedJsonState(rawText: string): VersikState {
     if (typeof e.event_type !== "string" || !validTypes.includes(e.event_type as OutboxEventType)) {
       throw new Error(`Unknown or invalid event_type: ${e.event_type}`);
     }
+    const eventType = e.event_type as OutboxEventType;
     if (!isValidIsoDateStr(e.created_at)) {
       throw new Error("Outbox event has invalid created_at ISO datetime");
     }
-    if (!validStatuses.includes(e.status)) {
+    if (typeof e.status !== "string" || !validStatuses.includes(e.status as OutboxEvent["status"])) {
       throw new Error(`Unknown outbox status: ${e.status}`);
     }
 
     // Non-destructive payload validation
-    const payload = e.payload;
+    const payload = e.payload as Record<string, unknown>;
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
       throw new Error(`Payload for ${e.event_type} must be an object`);
     }
 
-    switch (e.event_type as OutboxEventType) {
+    switch (eventType) {
       case "STREAK_TOUCHED": {
         if (!isNonNegativeNumber(payload.streak) || !Number.isInteger(payload.streak)) throw new Error("STREAK_TOUCHED invalid streak");
         if (!isNonNegativeNumber(payload.maxStreak) || !Number.isInteger(payload.maxStreak)) throw new Error("STREAK_TOUCHED invalid maxStreak");
@@ -1832,7 +1834,7 @@ export function validateImportedJsonState(rawText: string): VersikState {
         break;
       }
       case "VERSE_CREATED": {
-        const verseItem = payload.verse;
+        const verseItem = payload.verse as Record<string, unknown>;
         if (!verseItem || typeof verseItem !== "object" || Array.isArray(verseItem)) {
           throw new Error("VERSE_CREATED invalid verse");
         }
@@ -1925,5 +1927,5 @@ export function validateImportedJsonState(rawText: string): VersikState {
     }
   }
 
-  return parsed as VersikState;
+  return parsed as unknown as VersikState;
 }

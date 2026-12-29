@@ -63,6 +63,14 @@ type CloudComparison = {
 const cloudProfileSelect = "hearts,max_hearts,xp,streak,max_streak,last_active_date,last_heart_refill_at,daily_activity,game_mode_stats,updated_at,initial_sync_completed_at,initial_sync_fencing_token,initial_sync_lock_started_at";
 const cloudVersesSelect = "id,local_id,reference,text,translation,category,mastery_level,correct_count,mistakes_count,last_practiced_at,created_at,review_count";
 
+function getErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "object" && error !== null && "message" in error && typeof error.message === "string") {
+    return error.message;
+  }
+  return fallback;
+}
+
 export function ProfileScreen() {
   const { user, accountNamespace, authLoading, signOut, profile, verses, exportJsonBackup, restoreFromJson, syncStatus } = useVersik();
 
@@ -336,8 +344,8 @@ export function ProfileScreen() {
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 
       setInfoMessage("JSON záloha byla úspěšně stažena do zařízení.");
-    } catch (err: any) {
-      setErrorMessage(err?.message || "Nepodařilo se vyexportovat JSON zálohu dat.");
+    } catch (err: unknown) {
+      setErrorMessage(getErrorMessage(err, "Nepodařilo se vyexportovat JSON zálohu dat."));
     }
   };
 
@@ -370,12 +378,12 @@ export function ProfileScreen() {
         }
         setValidatedRestoreState(validated);
         setImportValidationError(null);
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (fileReadGenerationRef.current !== currentGeneration) {
           return;
         }
         setValidatedRestoreState(null);
-        let errorMsg = err?.message || "Neplatný formát JSON souboru.";
+        let errorMsg = getErrorMessage(err, "Neplatný formát JSON souboru.");
         if (errorMsg.includes("Unexpected token") || errorMsg.includes("JSON syntax")) {
           errorMsg = "Soubor neobsahuje platný JSON formát.";
         } else if (errorMsg.includes("version")) {
@@ -398,7 +406,7 @@ export function ProfileScreen() {
 
     try {
       reader.readAsText(file);
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (fileReadGenerationRef.current !== currentGeneration) {
         return;
       }
@@ -465,8 +473,8 @@ export function ProfileScreen() {
         setErrorMessage("Při obnově dat došlo k neočekávané chybě.");
         setIsConfirmDialogOpen(false);
       }
-    } catch (err: any) {
-      setErrorMessage(err?.message || "Při obnově dat došlo k chybě.");
+    } catch (err: unknown) {
+      setErrorMessage(getErrorMessage(err, "Při obnově dat došlo k chybě."));
       setIsConfirmDialogOpen(false);
     } finally {
       restoreInProgressRef.current = false;
@@ -502,8 +510,8 @@ export function ProfileScreen() {
       } else {
         setInfoMessage("Přihlášení proběhlo úspěšně!");
       }
-    } catch (err: any) {
-      setErrorMessage(translateAuthError(err?.message || "Neočekávaná chyba při přihlášení."));
+    } catch (err: unknown) {
+      setErrorMessage(translateAuthError(getErrorMessage(err, "Neočekávaná chyba při přihlášení.")));
     } finally {
       setLoading(false);
     }
