@@ -1,0 +1,119 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { DEFAULT_PROFILE, DEFAULT_VERSES } from "@/data/defaultVerses";
+import {
+  createPersistenceSession,
+  loadLocalStateWithSession,
+  saveLocalStateSafe,
+} from "@/services/storage";
+import { createAccountNamespace } from "@/services/accountIdentity";
+import type { VersikState } from "@/types/versik";
+
+class FakeLocalStorage {
+  private values = new Map<string, string>();
+  failReads = false;
+  failWrites = false;
+
+  getItem(key: string) {
+    if (this.failReads) throw new Error("read failed");
+    return this.values.get(key) ?? null;
+  }
+
+  setItem(key: string, value: string) {
+    if (this.failWrites) throw new Error("write failed");
+    this.values.set(key, value);
+  }
+
+  removeItem(key: string) {
+    this.values.delete(key);
+  }
+
+  clear() {
+    this.values.clear();
+  }
+}
+
+const storage = new FakeLocalStorage();
+
+Object.defineProperty(globalThis, "localStorage", {
+  configurable: true,
+  value: storage,
+});
+
+Object.defineProperty(globalThis, "navigator", {
+  configurable: true,
+  value: {
+    locks: {
+      request: async (_name: string, _options: unknown, callback: () => unknown) => callback(),
+    },
+  },
+});
+
+const localNamespace = createAccountNamespace({ kind: "local_anonymous" });
+const makeState = (xp = 0): VersikState => ({
+  profile: { ...DEFAULT_PROFILE, xp, updatedAt: "2025-01-01T00:00:00.000Z" },
+  verses: [...DEFAULT_VERSES],
+  outbox: [],
+  version: 3,
+});
+
+describe("local persistence", () => {
+  beforeEach(() => {
+    storage.clear();
+    storage.failReads = false;
+    storage.failWrites = false;
+  });
+
+  it("loads a valid snapshot and preserves it after a new session is opened", async () => {
+    const first = loadLocalStateWithSession(localNamespace);
+    const state = makeState(25);
+    expect((await saveLocalStateSafe(state, first.session)).status).toBe("success");
+
+    const second = loadLocalStateWithSession(localNamespace);
+    expect(second.status).toBe("ready");
+    expect(second.state.profile.xp).toBe(25);
+  });
+
+  it("blocks corrupted data without overwriting it", () => {
+    storage.setItem(localNamespace.stateKey, "not-json");
+    const loaded = loadLocalStateWithSession(localNamespace);
+
+    expect(loaded.status).toBe("error");
+    expect(loaded.session.isBlocked()).toBe(true);
+    expect(storage.getItem(localNamespace.stateKey)).toBe("not-json");
+  });
+
+  it("fails safely when localStorage cannot be read", () => {
+    storage.failReads = true;
+    const loaded = loadLocalStateWithSession(localNamespace);
+
+    expect(loaded.status).toBe("error");
+    expect(loaded.session.isBlocked()).toBe(true);
+  });
+
+  it("serializes writes and rejects a stale second baseline", async () => {
+    const loaded = loadLocalStateWithSession(localNamespace);
+    const first = await saveLocalStateSafe(makeState(10), loaded.session);
+    const second = await saveLocalStateSafe(makeState(20), loaded.session);
+
+    expect(first.status).toBe("success");
+    expect(second.status).toBe("conflict");
+    expect(loadLocalStateWithSession(localNamespace).state.profile.xp).toBe(10);
+  });
+
+  it("invalidates a pending save when its persistence generation changes", async () => {
+    const session = createPersistenceSession(localNamespace.stateKey, null, "ready");
+    const pending = saveLocalStateSafe(makeState(40), session);
+    session.invalidatePendingWrites();
+
+    expect((await pending).status).toBe("stale");
+    expect(storage.getItem(localNamespace.stateKey)).toBeNull();
+  });
+
+  it("does not overwrite newer data when a write fails", async () => {
+    const loaded = loadLocalStateWithSession(localNamespace);
+    storage.failWrites = true;
+
+    expect((await saveLocalStateSafe(makeState(50), loaded.session)).status).toBe("error");
+    expect(storage.getItem(localNamespace.stateKey)).toBeNull();
+  });
+});

@@ -23,6 +23,7 @@ import {
 } from "@/services/storage";
 import { acquireInitialSyncLock, resumeInitialSyncLock, transferInitialSyncSnapshot, completeInitialSync } from "@/services/supabaseSync";
 import { resolveAccountIdentity, type AccountNamespace, type AccountOwner, isSameAccountOwner } from "@/services/accountIdentity";
+import { classifyIdentityEvent } from "@/services/identityLifecycle";
 import type { AuthEventName } from "@/types/identity";
 
 export interface NewVerseInput {
@@ -191,6 +192,19 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return { status: "blocked" };
     }
 
+    if (
+      ownerRef.current !== null &&
+      isSameAccountOwner(ownerRef.current, resolution.owner) &&
+      namespaceRef.current !== null &&
+      namespaceRef.current.stateKey === resolution.namespace.stateKey &&
+      namespaceRef.current.initialSyncKey === resolution.namespace.initialSyncKey &&
+      !sessionRef.current.isBlocked()
+    ) {
+      setAuthLoading(false);
+      setUser(eventSession);
+      return { status: "ready", user: eventSession };
+    }
+
     const loaded = loadLocalStateWithSession(resolution.namespace);
     if (eventSequence !== authEventSequenceRef.current || transitionEpoch !== identityEpochRef.current) {
       return { status: "stale" };
@@ -269,9 +283,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const processAuthEvent = async (event: AuthEventName, eventSession: User | null, sequence: number, transitionEpoch: number) => {
       if (!isMounted || sequence !== authEventSequenceRef.current || transitionEpoch !== identityEpochRef.current) return;
-      if (event === "PASSWORD_RECOVERY") {
-        return;
-      }
 
       switch (event) {
         case "INITIAL_SESSION":
@@ -279,6 +290,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         case "SIGNED_OUT":
         case "TOKEN_REFRESHED":
         case "USER_UPDATED":
+        case "PASSWORD_RECOVERY":
         case "MFA_CHALLENGE_VERIFIED":
           break;
         default:
@@ -302,12 +314,22 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const queueAuthEvent = (event: AuthEventName, session: { user: User } | null) => {
       const sequence = ++authEventSequenceRef.current;
-      blockIdentity();
+      const eventUserId = session?.user.id ?? null;
+      const disposition = classifyIdentityEvent(event, ownerRef.current, eventUserId);
+
+      if (disposition !== "preserve") {
+        blockIdentity();
+      }
+
       const transitionEpoch = identityEpochRef.current;
-      if (event !== "PASSWORD_RECOVERY") {
+      if (disposition === "transition") {
         setAuthLoading(true);
       }
-      eventChain = eventChain.then(() => processAuthEvent(event, session?.user ?? null, sequence, transitionEpoch));
+
+      eventChain = eventChain.then(() => {
+        if (disposition === "blocked") return;
+        return processAuthEvent(event, session?.user ?? null, sequence, transitionEpoch);
+      });
     };
 
     const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {

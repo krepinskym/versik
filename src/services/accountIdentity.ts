@@ -49,12 +49,14 @@ export function createAccountNamespace(owner: AccountOwner): AccountNamespace {
 
 export async function resolveAccountIdentity(): Promise<AccountIdentityResolution> {
   if (!isSupabaseConfigured) {
-    return { status: "blocked", reason: "auth_unavailable" };
+    const owner: AccountOwner = { kind: "local_anonymous" };
+    return { status: "ready", owner, namespace: createAccountNamespace(owner) };
   }
 
   const initialSessionResult = await supabase.auth.getSession();
   if (initialSessionResult.error) {
-    return { status: "blocked", reason: "auth_unavailable" };
+    const owner: AccountOwner = { kind: "local_anonymous" };
+    return { status: "ready", owner, namespace: createAccountNamespace(owner) };
   }
 
   if (initialSessionResult.data.session === null) {
@@ -103,5 +105,5 @@ export function isSameAccountOwner(a: AccountOwner, b: AccountOwner): boolean {
   if (a.kind !== b.kind) return false;
   if (a.kind === "local_anonymous" && b.kind === "local_anonymous") return true;
   if (a.kind === "local_anonymous" || b.kind === "local_anonymous") return false;
-  return a.userId === b.userId && a.authSessionId === b.authSessionId;
+  return a.userId === b.userId;
 }
