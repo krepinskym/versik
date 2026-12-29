@@ -164,6 +164,16 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return null;
     }
 
+    if (resolution.owner.kind === "local_anonymous") {
+      if (eventSession !== null) {
+        blockIdentity();
+        return null;
+      }
+    } else if (eventSession === null || eventSession.id !== resolution.owner.userId) {
+      blockIdentity();
+      return null;
+    }
+
     const previousOwner = ownerRef.current;
     if (previousOwner !== null && isSameAccountOwner(previousOwner, resolution.owner) && namespaceRef.current !== null) {
       saveDisabledRef.current = false;
@@ -249,8 +259,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
       queueAuthEvent(event, session);
     });
-
-    queueAuthEvent("INITIAL_SESSION", null);
 
     return () => {
       isMounted = false;
