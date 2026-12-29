@@ -22,6 +22,7 @@ import {
   runWithInitialSyncRestoreLock,
 } from "@/services/storage";
 import { acquireInitialSyncLock, resumeInitialSyncLock, transferInitialSyncSnapshot, completeInitialSync } from "@/services/supabaseSync";
+import { resolveAccountIdentity, type AccountNamespace, type AccountOwner, isSameAccountOwner } from "@/services/accountIdentity";
 
 export interface NewVerseInput {
   reference: string;
@@ -38,6 +39,7 @@ export interface VersikContextValue {
   isPersistenceBlocked: boolean;
   // Auth state
   user: User | null;
+  accountNamespace: AccountNamespace | null;
   authLoading: boolean;
   isSupabaseConfigured: boolean;
   signOut: () => Promise<void>;
@@ -100,26 +102,99 @@ function areBatchesEqual(b1: { batchId: string; verseIds: string[] }[], b2: { ba
   return true;
 }
 
+const blockedPersistenceSession: PersistenceSession = Object.freeze({
+  getState: () => "error" as const,
+  getLastConfirmedJson: () => null,
+  setLastConfirmedJson: () => undefined,
+  isBlocked: () => true,
+  block: () => undefined,
+  invalidatePendingWrites: () => undefined,
+  getGeneration: () => 0,
+  getStorageKey: () => "versik:blocked",
+});
+
 export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [initialData] = useState(() => loadLocalStateWithSession());
-  const [state, setState] = useState<VersikState>(initialData.state);
-  const stateRef = useRef<VersikState>(initialData.state);
-  const sessionRef = useRef<PersistenceSession>(initialData.session);
-  const initialSanitizedJsonRef = useRef<string>(JSON.stringify(initialData.state));
+  const emptyState: VersikState = {
+    profile: { ...DEFAULT_PROFILE },
+    verses: [...DEFAULT_VERSES],
+    outbox: [],
+    version: 3,
+  };
+  const [state, setState] = useState<VersikState>(emptyState);
+  const stateRef = useRef<VersikState>(emptyState);
+  const sessionRef = useRef<PersistenceSession>(blockedPersistenceSession);
+  const namespaceRef = useRef<AccountNamespace | null>(null);
+  const ownerRef = useRef<AccountOwner | null>(null);
+  const initialSanitizedJsonRef = useRef<string | null>(null);
 
   const [isInitialized, setIsInitialized] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<"local" | "syncing" | "synced" | "error">(
-    initialData.status === "error" ? "error" : "local"
-  );
-  
+  const [syncStatus, setSyncStatus] = useState<"local" | "syncing" | "synced" | "error">("error");
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
 
   const saveSequenceRef = useRef(0);
-  const saveDisabledRef = useRef(initialData.status === "error");
+  const saveDisabledRef = useRef(true);
   const isHydratingRef = useRef(false);
   const profileLoadingMapRef = useRef<Map<string, Promise<void>>>(new Map());
   const authUserIdRef = useRef<string | null>(null);
+  const authEventSequenceRef = useRef(0);
+  const identityEpochRef = useRef(0);
+
+  const blockIdentity = useCallback(() => {
+    identityEpochRef.current += 1;
+    sessionRef.current.invalidatePendingWrites();
+    sessionRef.current.block();
+    ownerRef.current = null;
+    namespaceRef.current = null;
+    authUserIdRef.current = null;
+    saveDisabledRef.current = true;
+    setUser(null);
+    setAuthLoading(false);
+    setSyncStatus("error");
+  }, []);
+
+  const applyIdentityResolution = useCallback(async (
+    resolution: Awaited<ReturnType<typeof resolveAccountIdentity>>,
+    eventSession: User | null,
+    eventSequence: number
+  ): Promise<User | null> => {
+    if (eventSequence !== authEventSequenceRef.current) return null;
+    if (resolution.status === "blocked") {
+      blockIdentity();
+      return null;
+    }
+
+    const previousOwner = ownerRef.current;
+    if (previousOwner !== null && isSameAccountOwner(previousOwner, resolution.owner) && namespaceRef.current !== null) {
+      saveDisabledRef.current = false;
+      setAuthLoading(false);
+      setSyncStatus("local");
+      return eventSession;
+    }
+
+    const nextEpoch = ++identityEpochRef.current;
+    sessionRef.current.invalidatePendingWrites();
+    sessionRef.current.block();
+    authUserIdRef.current = null;
+    saveDisabledRef.current = true;
+
+    const loaded = loadLocalStateWithSession(resolution.namespace);
+    if (eventSequence !== authEventSequenceRef.current || nextEpoch !== identityEpochRef.current) {
+      return null;
+    }
+
+    stateRef.current = loaded.state;
+    setState(loaded.state);
+    sessionRef.current = loaded.session;
+    ownerRef.current = resolution.owner;
+    namespaceRef.current = resolution.namespace;
+    initialSanitizedJsonRef.current = JSON.stringify(loaded.state);
+    saveDisabledRef.current = loaded.status === "error";
+    setSyncStatus(loaded.status === "error" ? "error" : "local");
+    setAuthLoading(false);
+    setIsInitialized(true);
+    return eventSession;
+  }, [blockIdentity]);
 
   const updateState = useCallback((updater: (prev: VersikState) => VersikState): VersikState => {
     const nextState = updater(stateRef.current);
@@ -130,54 +205,59 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   useEffect(() => {
     let isMounted = true;
+    let eventChain: Promise<void> = Promise.resolve();
 
-    async function initAuth() {
-      try {
-        const { data: { session }, error } = await supabase.auth.getSession();
-        if (error) {
-          console.error("Error getting session:", error.message);
-        }
-        if (isMounted) {
-          const u = session?.user ?? null;
-          setUser(u);
-          authUserIdRef.current = u?.id ?? null;
-          if (u) {
-            await ensureAndLoadProfile(u);
-          }
-        }
-      } catch (err) {
-        console.error("Auth init exception:", err);
-      } finally {
-        if (isMounted) {
-          setAuthLoading(false);
-        }
+    const processAuthEvent = async (event: string, eventSession: { user: User } | null, sequence: number) => {
+      if (!isMounted || sequence !== authEventSequenceRef.current) return;
+      if (event === "PASSWORD_RECOVERY") {
+        blockIdentity();
+        return;
       }
-    }
 
-    initAuth();
+      try {
+        const resolution = await resolveAccountIdentity();
+        if (!isMounted || sequence !== authEventSequenceRef.current) return;
+        const resolvedUser = await applyIdentityResolution(resolution, eventSession?.user ?? null, sequence);
+        if (!isMounted || sequence !== authEventSequenceRef.current) return;
+        if (resolution.status === "ready") {
+          let nextUser = resolution.owner.kind === "local_anonymous" ? null : resolvedUser;
+          if (nextUser === null && resolution.owner.kind !== "local_anonymous") {
+            const currentSession = await supabase.auth.getSession();
+            if (
+              currentSession.error ||
+              currentSession.data.session === null ||
+              currentSession.data.session.user.id !== resolution.owner.userId
+            ) {
+              blockIdentity();
+              return;
+            }
+            nextUser = currentSession.data.session.user;
+          }
+          setUser(nextUser);
+          authUserIdRef.current = resolution.owner.kind === "local_anonymous" ? null : resolution.owner.userId;
+        }
+      } catch {
+        if (isMounted && sequence === authEventSequenceRef.current) blockIdentity();
+      }
+    };
+
+    const queueAuthEvent = (event: string, session: { user: User } | null) => {
+      const sequence = ++authEventSequenceRef.current;
+      eventChain = eventChain.then(() => processAuthEvent(event, session, sequence));
+    };
 
     const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
-      if (isMounted) {
-        const currentUser = session?.user ?? null;
-        setUser(currentUser);
-        authUserIdRef.current = currentUser?.id ?? null;
-        setAuthLoading(false);
-
-        if (event === "SIGNED_IN" && currentUser) {
-          setTimeout(() => {
-            if (isMounted) {
-              void ensureAndLoadProfile(currentUser);
-            }
-          }, 0);
-        }
-      }
+      queueAuthEvent(event, session);
     });
+
+    queueAuthEvent("INITIAL_SESSION", null);
 
     return () => {
       isMounted = false;
+      authEventSequenceRef.current += 1;
       authListener.subscription.unsubscribe();
     };
-  }, []);
+  }, [applyIdentityResolution, blockIdentity]);
 
   function ensureAndLoadProfile(authUser: User): Promise<void> {
     const map = profileLoadingMapRef.current;
@@ -218,7 +298,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           console.error("Error: Cloud profile missing for authenticated user. Automatic creation from local state is forbidden.");
           setSyncStatus("error");
         } else {
-          const intent = loadInitialSyncIntent();
+          const intent = loadInitialSyncIntent(namespaceRef.current?.initialSyncKey ?? "");
           
           if (!intent) {
             setSyncStatus("local");
@@ -258,7 +338,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   }
 
                   if (alreadyCompleted) {
-                    let completedIntent = await markInitialSyncCompleted(authUser.id, intent.fencingToken);
+                    let completedIntent = await markInitialSyncCompleted(namespaceRef.current?.initialSyncKey ?? "", authUser.id, intent.fencingToken);
 
                     if (authUserIdRef.current !== authUser.id) {
                       resolvePromise();
@@ -266,7 +346,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     }
 
                     if (completedIntent === null) {
-                      const fallbackCompleted = loadInitialSyncIntent();
+                      const fallbackCompleted = loadInitialSyncIntent(namespaceRef.current?.initialSyncKey ?? "");
                       if (authUserIdRef.current !== authUser.id) {
                         resolvePromise();
                         return;
@@ -313,7 +393,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     if (returnedToken === null) {
                       setSyncStatus("error");
                     } else {
-                      const savedIntent = await saveInitialSyncLock(authUser.id, returnedToken);
+                      const savedIntent = await saveInitialSyncLock(namespaceRef.current?.initialSyncKey ?? "", authUser.id, returnedToken);
 
                       if (authUserIdRef.current !== authUser.id) {
                         resolvePromise();
@@ -332,7 +412,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                       ) {
                         verifiedIntent = savedIntent;
                       } else {
-                        const fallbackIntent = loadInitialSyncIntent();
+                        const fallbackIntent = loadInitialSyncIntent(namespaceRef.current?.initialSyncKey ?? "");
                         if (authUserIdRef.current !== authUser.id) {
                           resolvePromise();
                           return;
@@ -376,7 +456,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                           if (!completionSuccess) {
                             setSyncStatus("error");
                           } else {
-                            let completedIntent = await markInitialSyncCompleted(authUser.id, returnedToken);
+                            let completedIntent = await markInitialSyncCompleted(namespaceRef.current?.initialSyncKey ?? "", authUser.id, returnedToken);
 
                             if (authUserIdRef.current !== authUser.id) {
                               resolvePromise();
@@ -384,7 +464,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                             }
 
                             if (completedIntent === null) {
-                              const fallbackCompleted = loadInitialSyncIntent();
+                              const fallbackCompleted = loadInitialSyncIntent(namespaceRef.current?.initialSyncKey ?? "");
                               if (authUserIdRef.current !== authUser.id) {
                                 resolvePromise();
                                 return;
@@ -436,7 +516,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 }
 
                 if (fencingToken !== null) {
-                  const savedIntent = await saveInitialSyncLock(authUser.id, fencingToken);
+                  const savedIntent = await saveInitialSyncLock(namespaceRef.current?.initialSyncKey ?? "", authUser.id, fencingToken);
                   
                   if (authUserIdRef.current !== authUser.id) {
                     resolvePromise();
@@ -447,7 +527,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   if (savedIntent !== null && savedIntent.userId === authUser.id && savedIntent.fencingToken === fencingToken && savedIntent.status === "in_progress") {
                     isSuccess = true;
                   } else {
-                    const fallbackIntent = loadInitialSyncIntent();
+                    const fallbackIntent = loadInitialSyncIntent(namespaceRef.current?.initialSyncKey ?? "");
                     if (authUserIdRef.current !== authUser.id) {
                       resolvePromise();
                       return;
@@ -578,7 +658,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return { status: "blocked" };
       }
 
-      await flushPersistenceQueue();
+      await flushPersistenceQueue(sessionRef.current.getStorageKey());
 
       if (isHydratingRef.current) {
         return { status: "blocked" };
@@ -656,7 +736,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return { status: "blocked" };
       }
 
-      const intent = await saveInitialSyncSnapshot(localResult.state);
+      const intent = await saveInitialSyncSnapshot(namespaceRef.current?.initialSyncKey ?? "", localResult.state);
       if (isHydratingRef.current) {
         return { status: "blocked" };
       }
@@ -1210,9 +1290,9 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     saveSequenceRef.current += 1;
 
     try {
-      const lockResult = await runWithInitialSyncRestoreLock(async () => {
+      const lockResult = await runWithInitialSyncRestoreLock(namespaceRef.current?.initialSyncKey ?? "", async () => {
         sessionRef.current.invalidatePendingWrites();
-        await flushPersistenceQueue();
+        await flushPersistenceQueue(sessionRef.current.getStorageKey());
 
         if (
           !isHydratingRef.current ||
@@ -1282,6 +1362,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       syncStatus,
       isPersistenceBlocked,
       user,
+      accountNamespace: namespaceRef.current,
       authLoading,
       isSupabaseConfigured,
       signOut,

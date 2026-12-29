@@ -1,9 +1,12 @@
 import { Verse, UserProfile, VersikState, OutboxEvent, OutboxEventType } from "@/types/versik";
 import { DEFAULT_PROFILE, DEFAULT_VERSES } from "@/data/defaultVerses";
+import type { AccountNamespace } from "@/services/accountIdentity";
 
-const STORAGE_KEY = "versik_app_state_v1";
-const INTENT_STORAGE_KEY = "versik_initial_sync_v1";
 export const CURRENT_VERSION = 3;
+
+function lockName(prefix: string, storageKey: string): string {
+  return `${prefix}:${storageKey}`;
+}
 
 export type PersistenceSaveResultStatus = "success" | "conflict" | "error" | "no_web_locks" | "stale";
 
@@ -533,10 +536,10 @@ export function sanitizeOutbox(raw: unknown): OutboxEvent[] {
 }
 
 /**
- * Creates a persistence session instance.
+ * Creates a persistence session instance for an explicit namespace key.
  */
 export function createPersistenceSession(
-  storageKey: string = STORAGE_KEY,
+  storageKey: string,
   initialBaseline: string | null = null,
   initialState: PersistenceSessionState = "uninitialized"
 ): PersistenceSession {
@@ -602,7 +605,8 @@ export function createPersistenceSession(
  * Loads local state and session with strict version 3 and strict sanitization.
  * If any validation fails, preserves raw content and returns error status with blocked session.
  */
-export function loadLocalStateWithSession(storageKey: string = STORAGE_KEY): LocalStateLoadResult {
+export function loadLocalStateWithSession(namespace: AccountNamespace): LocalStateLoadResult {
+  const storageKey = namespace.stateKey;
   let raw: string | null = null;
   const fallbackState: VersikState = {
     profile: { ...DEFAULT_PROFILE },
@@ -663,15 +667,24 @@ export function loadLocalStateWithSession(storageKey: string = STORAGE_KEY): Loc
 }
 
 // FIFO Queue for safe persistence writes
-let queueTail: Promise<any> = Promise.resolve();
+const queueTails = new Map<string, Promise<void>>();
+
+function enqueuePersistence<T>(storageKey: string, task: () => Promise<T>): Promise<T> {
+  const previous = queueTails.get(storageKey) ?? Promise.resolve();
+  const promise = previous.then(task, task);
+  queueTails.set(storageKey, promise.then(() => undefined, () => undefined));
+  return promise;
+}
 
 /**
- * Waits for completion of all writes already enqueued in queueTail.
+ * Waits for completion of writes already enqueued for the explicit namespace key.
  */
-export async function flushPersistenceQueue(): Promise<void> {
-  const currentTail = queueTail;
+export async function flushPersistenceQueue(storageKey?: string): Promise<void> {
+  const tails = storageKey
+    ? [queueTails.get(storageKey) ?? Promise.resolve()]
+    : Array.from(queueTails.values());
   try {
-    await currentTail;
+    await Promise.all(tails);
   } catch {
     // Ignore errors from previous queue promises so flushing completes safely
   }
@@ -718,7 +731,7 @@ export function replaceLocalStateSafe(
 
     try {
       return await navigator.locks.request(
-        "versik_state_write",
+        lockName("versik_state_write", session.getStorageKey()),
         { mode: "exclusive" },
         async () => {
           if (session.getGeneration() !== capturedGeneration) {
@@ -793,14 +806,7 @@ export function replaceLocalStateSafe(
     }
   };
 
-  const promise = queueTail.then(
-    () => task(),
-    () => task()
-  );
-
-  queueTail = promise.catch(() => {});
-
-  return promise;
+  return enqueuePersistence(session.getStorageKey(), task);
 }
 
 /**
@@ -843,7 +849,7 @@ export function saveLocalStateSafe(
 
     try {
       return await navigator.locks.request(
-        "versik_state_write",
+        lockName("versik_state_write", session.getStorageKey()),
         { mode: "exclusive" },
         async () => {
           if (session.getGeneration() !== capturedGeneration) {
@@ -882,14 +888,7 @@ export function saveLocalStateSafe(
     }
   };
 
-  const promise = queueTail.then(
-    () => task(),
-    () => task()
-  );
-
-  queueTail = promise.catch(() => {});
-
-  return promise;
+  return enqueuePersistence(session.getStorageKey(), task);
 }
 
 /**
@@ -1033,10 +1032,10 @@ function areBatchesEqual(b1: InitialSyncBatch[], b2: InitialSyncBatch[]): boolea
  * Distinguishes missing intent from corrupted intent. Returns null on corruption and never overwrites.
  * Verifies consistency of expectedBatchCount and snapshot batches matching intent batches.
  */
-export function loadInitialSyncIntent(): InitialSyncIntent | null {
+export function loadInitialSyncIntent(intentStorageKey: string): InitialSyncIntent | null {
   let raw: string | null = null;
   try {
-    raw = localStorage.getItem(INTENT_STORAGE_KEY);
+    raw = localStorage.getItem(intentStorageKey);
     if (raw === null) return null;
 
     let parsed: any;
@@ -1129,12 +1128,12 @@ export function loadInitialSyncIntent(): InitialSyncIntent | null {
 /**
  * Strict creation of Initial Sync Intent with Web Lock protection and crypto.getRandomValues().
  */
-export async function createInitialSyncIntent(): Promise<InitialSyncIntent | null> {
+export async function createInitialSyncIntent(intentStorageKey: string): Promise<InitialSyncIntent | null> {
   const performCreation = async (): Promise<InitialSyncIntent | null> => {
     try {
-      const raw = localStorage.getItem(INTENT_STORAGE_KEY);
+      const raw = localStorage.getItem(intentStorageKey);
       if (raw !== null) {
-        const existing = loadInitialSyncIntent();
+        const existing = loadInitialSyncIntent(intentStorageKey);
         if (existing !== null) {
           return existing;
         }
@@ -1160,7 +1159,7 @@ export async function createInitialSyncIntent(): Promise<InitialSyncIntent | nul
         snapshot: null,
       };
 
-      localStorage.setItem(INTENT_STORAGE_KEY, JSON.stringify(intent));
+      localStorage.setItem(intentStorageKey, JSON.stringify(intent));
       return intent;
     } catch {
       return null;
@@ -1173,7 +1172,7 @@ export async function createInitialSyncIntent(): Promise<InitialSyncIntent | nul
 
   try {
     return await navigator.locks.request(
-      "versik_intent_lock",
+      lockName("versik_intent_lock", intentStorageKey),
       { mode: "exclusive" },
       async () => {
         return await performCreation();
@@ -1187,10 +1186,10 @@ export async function createInitialSyncIntent(): Promise<InitialSyncIntent | nul
 /**
  * Save Initial Sync Snapshot into existing InitialSyncIntent with Web Lock protection.
  */
-export async function saveInitialSyncSnapshot(state: VersikState): Promise<InitialSyncIntent | null> {
+export async function saveInitialSyncSnapshot(intentStorageKey: string, state: VersikState): Promise<InitialSyncIntent | null> {
   const performSave = async (): Promise<InitialSyncIntent | null> => {
     try {
-      const intent = loadInitialSyncIntent();
+      const intent = loadInitialSyncIntent(intentStorageKey);
       if (!intent) {
         return null;
       }
@@ -1245,9 +1244,9 @@ export async function saveInitialSyncSnapshot(state: VersikState): Promise<Initi
         snapshot,
       };
 
-      localStorage.setItem(INTENT_STORAGE_KEY, JSON.stringify(updatedIntent));
+      localStorage.setItem(intentStorageKey, JSON.stringify(updatedIntent));
 
-      const verified = loadInitialSyncIntent();
+      const verified = loadInitialSyncIntent(intentStorageKey);
       if (!verified || !verified.snapshot || verified.expectedBatchCount !== batches.length || verified.batches.length !== batches.length) {
         return null;
       }
@@ -1264,7 +1263,7 @@ export async function saveInitialSyncSnapshot(state: VersikState): Promise<Initi
 
   try {
     return await navigator.locks.request(
-      "versik_intent_lock",
+      lockName("versik_intent_lock", intentStorageKey),
       { mode: "exclusive" },
       async () => {
         return await performSave();
@@ -1279,6 +1278,7 @@ export async function saveInitialSyncSnapshot(state: VersikState): Promise<Initi
  * Save Initial Sync Lock (userId and fencing token) into existing InitialSyncIntent with Web Lock protection.
  */
 export async function saveInitialSyncLock(
+  intentStorageKey: string,
   userId: string,
   fencingToken: string
 ): Promise<InitialSyncIntent | null> {
@@ -1289,7 +1289,7 @@ export async function saveInitialSyncLock(
         return null;
       }
 
-      const intent = loadInitialSyncIntent();
+      const intent = loadInitialSyncIntent(intentStorageKey);
       if (!intent) {
         return null;
       }
@@ -1330,9 +1330,9 @@ export async function saveInitialSyncLock(
         status: "in_progress",
       };
 
-      localStorage.setItem(INTENT_STORAGE_KEY, JSON.stringify(updatedIntent));
+      localStorage.setItem(intentStorageKey, JSON.stringify(updatedIntent));
 
-      const verified = loadInitialSyncIntent();
+      const verified = loadInitialSyncIntent(intentStorageKey);
       if (!verified ||
           verified.createdAt !== origCreatedAt ||
           verified.secret !== origSecret ||
@@ -1358,7 +1358,7 @@ export async function saveInitialSyncLock(
 
   try {
     return await navigator.locks.request(
-      "versik_intent_lock",
+      lockName("versik_intent_lock", intentStorageKey),
       { mode: "exclusive" },
       async () => {
         return await performLockSave();
@@ -1373,6 +1373,7 @@ export async function saveInitialSyncLock(
  * Mark Initial Sync as completed into existing InitialSyncIntent with Web Lock protection.
  */
 export async function markInitialSyncCompleted(
+  intentStorageKey: string,
   userId: string,
   fencingToken: string
 ): Promise<InitialSyncIntent | null> {
@@ -1383,7 +1384,7 @@ export async function markInitialSyncCompleted(
         return null;
       }
 
-      const intent = loadInitialSyncIntent();
+      const intent = loadInitialSyncIntent(intentStorageKey);
       if (!intent) {
         return null;
       }
@@ -1424,9 +1425,9 @@ export async function markInitialSyncCompleted(
         status: "completed",
       };
 
-      localStorage.setItem(INTENT_STORAGE_KEY, JSON.stringify(updatedIntent));
+      localStorage.setItem(intentStorageKey, JSON.stringify(updatedIntent));
 
-      const verified = loadInitialSyncIntent();
+      const verified = loadInitialSyncIntent(intentStorageKey);
       if (!verified ||
           verified.createdAt !== origCreatedAt ||
           verified.secret !== origSecret ||
@@ -1452,7 +1453,7 @@ export async function markInitialSyncCompleted(
 
   try {
     return await navigator.locks.request(
-      "versik_intent_lock",
+      lockName("versik_intent_lock", intentStorageKey),
       { mode: "exclusive" },
       async () => {
         return await performComplete();
@@ -1467,6 +1468,7 @@ export async function markInitialSyncCompleted(
  * Run operation under initial sync restore lock.
  */
 export async function runWithInitialSyncRestoreLock<T>(
+  intentStorageKey: string,
   operation: () => Promise<T>
 ): Promise<{ status: "safe"; result: T } | { status: "blocked" } | { status: "error" }> {
   if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
@@ -1475,17 +1477,17 @@ export async function runWithInitialSyncRestoreLock<T>(
 
   try {
     return await navigator.locks.request(
-      "versik_intent_lock",
+      lockName("versik_intent_lock", intentStorageKey),
       { mode: "exclusive" },
       async () => {
         try {
-          const raw = localStorage.getItem(INTENT_STORAGE_KEY);
+          const raw = localStorage.getItem(intentStorageKey);
           if (raw === null) {
             const result = await operation();
             return { status: "safe", result };
           }
 
-          const intent = loadInitialSyncIntent();
+          const intent = loadInitialSyncIntent(intentStorageKey);
           if (intent === null) {
             return { status: "error" };
           }

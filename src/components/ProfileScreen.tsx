@@ -1,7 +1,7 @@
 import React, { useState, useRef } from "react";
 import { useVersik } from "@/context/VersikContext";
 import { supabase } from "@/integrations/supabase/client";
-import { loadInitialSyncIntent, createInitialSyncIntent, validateImportedJsonState } from "@/services/storage";
+import { loadInitialSyncIntent, validateImportedJsonState } from "@/services/storage";
 import { VersikState } from "@/types/versik";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -64,7 +64,7 @@ const cloudProfileSelect = "hearts,max_hearts,xp,streak,max_streak,last_active_d
 const cloudVersesSelect = "id,local_id,reference,text,translation,category,mastery_level,correct_count,mistakes_count,last_practiced_at,created_at,review_count";
 
 export function ProfileScreen() {
-  const { user, authLoading, signOut, profile, verses, refreshProfile, prepareInitialSyncSnapshot, exportJsonBackup, restoreFromJson, syncStatus } = useVersik();
+  const { user, accountNamespace, authLoading, signOut, profile, verses, refreshProfile, exportJsonBackup, restoreFromJson, syncStatus } = useVersik();
 
   const localVersesDiagnostic = (() => {
     const seenIds = new Set<string>();
@@ -90,14 +90,23 @@ export function ProfileScreen() {
 
   const initialSyncDiagnostic = (() => {
     try {
-      const rawIntent = localStorage.getItem("versik_initial_sync_v1");
-      const intent = loadInitialSyncIntent();
+      if (!accountNamespace) {
+        return {
+          exists: false,
+          status: "blocked",
+          hasSnapshot: false,
+          batchCount: null,
+          expectedBatchCount: null,
+          batchesMatchExpected: false,
+        };
+      }
+      const intent = loadInitialSyncIntent(accountNamespace.initialSyncKey);
       const batchCount = intent?.batches.length ?? null;
       const expectedBatchCount = intent?.expectedBatchCount ?? null;
 
       return {
-        exists: rawIntent !== null,
-        status: intent?.status ?? (rawIntent === null ? "none" : "invalid"),
+        exists: intent !== null,
+        status: intent?.status ?? "none",
         hasSnapshot: intent?.snapshot !== null && intent?.snapshot !== undefined,
         batchCount,
         expectedBatchCount,
@@ -476,97 +485,22 @@ export function ProfileScreen() {
       return;
     }
 
-    if (isSignUp && password !== confirmPassword) {
-      setErrorMessage("Zadaná hesla se neshodují.");
+    if (isSignUp) {
+      setErrorMessage("Registrace je dočasně zablokována, dokud nebude dokončen bezpečný přenos lokálního účtu.");
       return;
     }
 
     setLoading(true);
-
     try {
-      if (isSignUp) {
-        let intent = loadInitialSyncIntent();
-        if (!intent) {
-          intent = await createInitialSyncIntent();
-          if (!intent) {
-            setErrorMessage("Nepodařilo se připravit synchronizační intent pro registraci. Zkuste to prosím znovu.");
-            setLoading(false);
-            return;
-          }
-        }
+      const { error } = await supabase.auth.signInWithPassword({
+        email: trimmedEmail,
+        password,
+      });
 
-        const snapshotResult = await prepareInitialSyncSnapshot();
-        if (snapshotResult.status !== "success") {
-          let errorMsg = "Nepodařilo se připravit počáteční synchronizační snapshot.";
-          if (snapshotResult.status === "no_web_locks") {
-            errorMsg = "Synchronizační zámky nejsou v tomto prohlížeči dostupné.";
-          } else if (snapshotResult.status === "conflict") {
-            errorMsg = "Došlo ke konfliktu souběžné synchronizace. Zkuste to prosím znovu.";
-          } else if (snapshotResult.status === "state_changed") {
-            errorMsg = "Stav dat se mezitím změnil. Zkuste registraci zopakovat.";
-          } else if (snapshotResult.status === "blocked") {
-            errorMsg = "Synchronizační proces je aktuálně zablokován jinou operací.";
-          }
-          setErrorMessage(errorMsg);
-          setLoading(false);
-          return;
-        }
-
-        if (
-          !window.crypto ||
-          !window.crypto.subtle ||
-          typeof window.crypto.subtle.digest !== "function"
-        ) {
-          setErrorMessage("Kryptografické rozhraní pro bezpečné hashování není v tomto prohlížeči dostupné.");
-          setLoading(false);
-          return;
-        }
-
-        let secretHash: string;
-        try {
-          const encoder = new TextEncoder();
-          const dataBuffer = encoder.encode(snapshotResult.intent.secret);
-          const hashBuffer = await window.crypto.subtle.digest("SHA-256", dataBuffer);
-          const hashArray = Array.from(new Uint8Array(hashBuffer));
-          secretHash = hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
-        } catch (hashErr) {
-          setErrorMessage("Nepodařilo se vypočítat zabezpečený hash registračního intentu.");
-          setLoading(false);
-          return;
-        }
-
-        const callbackUrl = new URL("/", window.location.origin).href;
-        const { data, error } = await supabase.auth.signUp({
-          email: trimmedEmail,
-          password,
-          options: {
-            emailRedirectTo: callbackUrl,
-            data: {
-              initial_sync_intent_hash: secretHash,
-            },
-          },
-        });
-
-        if (error) {
-          setErrorMessage(translateAuthError(error.message));
-        } else {
-          if (data.session) {
-            setInfoMessage("Registrace proběhla úspěšně a jste přihlášeni!");
-          } else {
-            setInfoMessage("Registrace byla úspěšná! Zkontrolujte prosím svůj e-mail pro potvrzení účtu, nebo se rovnou přihlaste, pokud je potvrzení vypnuto.");
-          }
-        }
+      if (error) {
+        setErrorMessage(translateAuthError(error.message));
       } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email: trimmedEmail,
-          password,
-        });
-
-        if (error) {
-          setErrorMessage(translateAuthError(error.message));
-        } else {
-          setInfoMessage("Přihlášení proběhlo úspěšně!");
-        }
+        setInfoMessage("Přihlášení proběhlo úspěšně!");
       }
     } catch (err: any) {
       setErrorMessage(translateAuthError(err?.message || "Neočekávaná chyba při přihlášení."));
