@@ -23,6 +23,7 @@ import {
 } from "@/services/storage";
 import { acquireInitialSyncLock, resumeInitialSyncLock, transferInitialSyncSnapshot, completeInitialSync } from "@/services/supabaseSync";
 import { resolveAccountIdentity, type AccountNamespace, type AccountOwner, isSameAccountOwner } from "@/services/accountIdentity";
+import type { AuthEventName } from "@/types/identity";
 
 export interface NewVerseInput {
   reference: string;
@@ -112,6 +113,11 @@ const blockedPersistenceSession: PersistenceSession = Object.freeze({
   getStorageKey: () => "versik:blocked",
 });
 
+type AppliedIdentityResolution =
+  | Readonly<{ status: "ready"; user: User | null }>
+  | Readonly<{ status: "blocked" }>
+  | Readonly<{ status: "stale" }>;
+
 export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const emptyState: VersikState = {
     profile: { ...DEFAULT_PROFILE },
@@ -147,6 +153,15 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     namespaceRef.current = null;
     authUserIdRef.current = null;
     saveDisabledRef.current = true;
+    const blockedState: VersikState = {
+      profile: { ...DEFAULT_PROFILE },
+      verses: [...DEFAULT_VERSES],
+      outbox: [],
+      version: 3,
+    };
+    stateRef.current = blockedState;
+    setState(blockedState);
+    initialSanitizedJsonRef.current = null;
     setUser(null);
     setAuthLoading(false);
     setSyncStatus("error");
@@ -155,41 +170,30 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const applyIdentityResolution = useCallback(async (
     resolution: Awaited<ReturnType<typeof resolveAccountIdentity>>,
     eventSession: User | null,
-    eventSequence: number
-  ): Promise<User | null> => {
-    if (eventSequence !== authEventSequenceRef.current) return null;
+    eventSequence: number,
+    transitionEpoch: number
+  ): Promise<AppliedIdentityResolution> => {
+    if (eventSequence !== authEventSequenceRef.current || transitionEpoch !== identityEpochRef.current) {
+      return { status: "stale" };
+    }
     if (resolution.status === "blocked") {
       blockIdentity();
-      return null;
+      return { status: "blocked" };
     }
 
     if (resolution.owner.kind === "local_anonymous") {
       if (eventSession !== null) {
         blockIdentity();
-        return null;
+        return { status: "blocked" };
       }
     } else if (eventSession === null || eventSession.id !== resolution.owner.userId) {
       blockIdentity();
-      return null;
+      return { status: "blocked" };
     }
-
-    const previousOwner = ownerRef.current;
-    if (previousOwner !== null && isSameAccountOwner(previousOwner, resolution.owner) && namespaceRef.current !== null) {
-      saveDisabledRef.current = false;
-      setAuthLoading(false);
-      setSyncStatus("local");
-      return eventSession;
-    }
-
-    const nextEpoch = ++identityEpochRef.current;
-    sessionRef.current.invalidatePendingWrites();
-    sessionRef.current.block();
-    authUserIdRef.current = null;
-    saveDisabledRef.current = true;
 
     const loaded = loadLocalStateWithSession(resolution.namespace);
-    if (eventSequence !== authEventSequenceRef.current || nextEpoch !== identityEpochRef.current) {
-      return null;
+    if (eventSequence !== authEventSequenceRef.current || transitionEpoch !== identityEpochRef.current) {
+      return { status: "stale" };
     }
 
     stateRef.current = loaded.state;
@@ -202,7 +206,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setSyncStatus(loaded.status === "error" ? "error" : "local");
     setAuthLoading(false);
     setIsInitialized(true);
-    return eventSession;
+    return { status: "ready", user: eventSession };
   }, [blockIdentity]);
 
   type OwnerBoundOperationContext = Readonly<{
@@ -263,47 +267,51 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     let isMounted = true;
     let eventChain: Promise<void> = Promise.resolve();
 
-    const processAuthEvent = async (event: string, eventSession: { user: User } | null, sequence: number) => {
-      if (!isMounted || sequence !== authEventSequenceRef.current) return;
+    const processAuthEvent = async (event: AuthEventName, eventSession: User | null, sequence: number, transitionEpoch: number) => {
+      if (!isMounted || sequence !== authEventSequenceRef.current || transitionEpoch !== identityEpochRef.current) return;
       if (event === "PASSWORD_RECOVERY") {
-        blockIdentity();
         return;
+      }
+
+      switch (event) {
+        case "INITIAL_SESSION":
+        case "SIGNED_IN":
+        case "SIGNED_OUT":
+        case "TOKEN_REFRESHED":
+        case "USER_UPDATED":
+        case "MFA_CHALLENGE_VERIFIED":
+          break;
+        default:
+          blockIdentity();
+          return;
       }
 
       try {
         const resolution = await resolveAccountIdentity();
-        if (!isMounted || sequence !== authEventSequenceRef.current) return;
-        const resolvedUser = await applyIdentityResolution(resolution, eventSession?.user ?? null, sequence);
-        if (!isMounted || sequence !== authEventSequenceRef.current) return;
-        if (resolution.status === "ready") {
-          let nextUser = resolution.owner.kind === "local_anonymous" ? null : resolvedUser;
-          if (nextUser === null && resolution.owner.kind !== "local_anonymous") {
-            const currentSession = await supabase.auth.getSession();
-            if (
-              currentSession.error ||
-              currentSession.data.session === null ||
-              currentSession.data.session.user.id !== resolution.owner.userId
-            ) {
-              blockIdentity();
-              return;
-            }
-            nextUser = currentSession.data.session.user;
-          }
-          setUser(nextUser);
-          authUserIdRef.current = resolution.owner.kind === "local_anonymous" ? null : resolution.owner.userId;
-        }
+        if (!isMounted || sequence !== authEventSequenceRef.current || transitionEpoch !== identityEpochRef.current) return;
+        const applied = await applyIdentityResolution(resolution, eventSession, sequence, transitionEpoch);
+        if (!isMounted || sequence !== authEventSequenceRef.current || transitionEpoch !== identityEpochRef.current) return;
+        if (applied.status !== "ready" || resolution.status !== "ready") return;
+
+        setUser(applied.user);
+        authUserIdRef.current = resolution.owner.kind === "local_anonymous" ? null : resolution.owner.userId;
       } catch {
-        if (isMounted && sequence === authEventSequenceRef.current) blockIdentity();
+        if (isMounted && sequence === authEventSequenceRef.current && transitionEpoch === identityEpochRef.current) blockIdentity();
       }
     };
 
-    const queueAuthEvent = (event: string, session: { user: User } | null) => {
+    const queueAuthEvent = (event: AuthEventName, session: { user: User } | null) => {
       const sequence = ++authEventSequenceRef.current;
-      eventChain = eventChain.then(() => processAuthEvent(event, session, sequence));
+      blockIdentity();
+      const transitionEpoch = identityEpochRef.current;
+      if (event !== "PASSWORD_RECOVERY") {
+        setAuthLoading(true);
+      }
+      eventChain = eventChain.then(() => processAuthEvent(event, session?.user ?? null, sequence, transitionEpoch));
     };
 
     const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
-      queueAuthEvent(event, session);
+      queueAuthEvent(event as AuthEventName, session);
     });
 
     return () => {

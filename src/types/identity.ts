@@ -117,7 +117,8 @@ export type AuthEventName =
   | "TOKEN_REFRESHED"
   | "USER_UPDATED"
   | "INITIAL_SESSION"
-  | "PASSWORD_RECOVERY";
+  | "PASSWORD_RECOVERY"
+  | "MFA_CHALLENGE_VERIFIED";
 
 export type AuthEventRecord = Readonly<{
   readonly event: AuthEventName;
