@@ -19,7 +19,9 @@ import {
 } from "@/services/a3/bootstrapStorage";
 import type {
   A3CompletionSnapshot,
+  A3MarkerRead,
   A3OperationResult,
+  A3SentinelRead,
   A3SessionSnapshot,
   A3TransitionMarker,
   BootstrapSentinel,
@@ -166,57 +168,169 @@ function mapSentinelStatus(status: ReturnType<typeof readA3Sentinel>["status"]):
   return "blocked";
 }
 
+type ExpectedIdentity = Readonly<{
+  readonly revision: number;
+  readonly generation: number;
+  readonly transitionId: string;
+  readonly owner: WritableStorageOwner;
+  readonly namespace: WritableStorageNamespace;
+  readonly stateKey: string;
+  readonly initialSyncKey: string;
+}>;
+
+function identityFromMarker(marker: A3TransitionMarker): ExpectedIdentity {
+  return {
+    revision: marker.revision,
+    generation: marker.generation,
+    transitionId: marker.transitionId,
+    owner: marker.owner,
+    namespace: marker.namespace,
+    stateKey: marker.stateKey,
+    initialSyncKey: marker.initialSyncKey,
+  };
+}
+
+function sameNamespace(a: WritableStorageNamespace, b: WritableStorageNamespace): boolean {
+  if (a.kind !== b.kind || a.stateKey !== b.stateKey || a.initialSyncKey !== b.initialSyncKey || a.writable !== b.writable) {
+    return false;
+  }
+  return a.kind === "anonymous" || (b.kind === "authenticated" && a.userId === b.userId);
+}
+
+function sameIdentity(a: A3TransitionMarker, b: ExpectedIdentity): boolean {
+  const ownersMatch = a.owner.kind === b.owner.kind &&
+    (a.owner.kind === "anonymous" || (b.owner.kind === "authenticated" && a.owner.userId === b.owner.userId));
+  return a.revision === b.revision &&
+    a.generation === b.generation &&
+    a.transitionId === b.transitionId &&
+    ownersMatch &&
+    sameNamespace(a.namespace, b.namespace) &&
+    a.stateKey === b.stateKey &&
+    a.initialSyncKey === b.initialSyncKey;
+}
+
+function sameMarkerSnapshot(a: A3TransitionMarker, b: A3TransitionMarker): boolean {
+  const previousOwnersMatch = a.previousOwner === null && b.previousOwner === null ||
+    a.previousOwner !== null && b.previousOwner !== null &&
+    a.previousOwner.kind === b.previousOwner.kind &&
+    (a.previousOwner.kind === "anonymous" || (b.previousOwner.kind === "authenticated" && a.previousOwner.userId === b.previousOwner.userId));
+  const previousNamespacesMatch = a.previousNamespace === null && b.previousNamespace === null ||
+    a.previousNamespace !== null && b.previousNamespace !== null && sameNamespace(a.previousNamespace, b.previousNamespace);
+  return a.schemaVersion === b.schemaVersion &&
+    a.kind === b.kind &&
+    a.phase === b.phase &&
+    a.startedAt === b.startedAt &&
+    a.updatedAt === b.updatedAt &&
+    previousOwnersMatch &&
+    previousNamespacesMatch &&
+    sameIdentity(a, identityFromMarker(b));
+}
+
+function sameSentinel(a: BootstrapSentinel, b: BootstrapSentinel): boolean {
+  return a.schemaVersion === b.schemaVersion &&
+    a.kind === b.kind &&
+    a.revision === b.revision &&
+    a.generation === b.generation &&
+    a.transitionId === b.transitionId &&
+    a.owner.kind === b.owner.kind &&
+    (a.owner.kind === "anonymous" || (b.owner.kind === "authenticated" && a.owner.userId === b.owner.userId)) &&
+    sameNamespace(a.namespace, b.namespace) &&
+    a.stateKey === b.stateKey &&
+    a.initialSyncKey === b.initialSyncKey;
+}
+
+function verifyStableReads(
+  markerRead: A3MarkerRead,
+  sentinelRead: A3SentinelRead,
+  session: A3SessionSnapshot | null,
+  expected: ExpectedIdentity,
+  expectedSession: A3SessionSnapshot
+): A3OperationResult["status"] | null {
+  if (markerRead.status === "read_error") return "storage_error";
+  if (markerRead.status !== "valid") return mapMarkerStatus(markerRead.status);
+  if (markerRead.marker.phase !== "stable") return "blocked";
+  if (sentinelRead.status === "read_error") return "storage_error";
+  if (sentinelRead.status !== "valid") return mapSentinelStatus(sentinelRead.status);
+  if (!markerMatchesSentinel(markerRead.marker, sentinelRead.sentinel)) return "sentinel_mismatch";
+  if (!sameIdentity(markerRead.marker, expected)) return "stale";
+  if (session === null) return "session_error";
+  if (session.status === "unknown") return "session_unknown";
+  if (session.status === "error") return "session_error";
+  if (!sameSessionOwner(session, expected.owner)) return "stale";
+  if (session.status !== expectedSession.status) return "stale";
+  return null;
+}
+
 export class A3BootstrapCoordinator {
   private locked = true;
 
   constructor(private readonly dependencies: A3CoordinatorDependencies) {}
 
+  /** Local instance state only; it is not authoritative proof of current durable identity. */
   isLocked(): boolean {
     return this.locked;
   }
 
   inspect(): Promise<A3OperationResult> {
     return this.withLock(() => {
-      const markerRead = readA3Marker(this.dependencies.storage);
-      if (markerRead.status !== "missing" && markerRead.status !== "valid") {
+      const firstMarker = readA3Marker(this.dependencies.storage);
+      if (firstMarker.status !== "valid") {
         this.locked = true;
-        return result(mapMarkerStatus(markerRead.status), "locked");
+        return result(mapMarkerStatus(firstMarker.status), "locked");
       }
-      const sentinelRead = readA3Sentinel(this.dependencies.storage);
-      if (sentinelRead.status !== "missing" && sentinelRead.status !== "valid") {
-        this.locked = true;
-        return result(mapSentinelStatus(sentinelRead.status), "locked");
-      }
-      if (markerRead.status === "missing" && sentinelRead.status === "valid") {
+      if (firstMarker.marker.phase !== "stable") {
         this.locked = true;
         return result("blocked", "locked");
       }
-      if (markerRead.status === "valid" && sentinelRead.status === "valid" &&
-        !markerMatchesSentinel(markerRead.marker, sentinelRead.sentinel)) {
+      const firstSentinel = readA3Sentinel(this.dependencies.storage);
+      if (firstSentinel.status !== "valid") {
         this.locked = true;
-        return result("sentinel_mismatch", "locked");
+        return result(mapSentinelStatus(firstSentinel.status), "locked");
       }
-      if (markerRead.status === "valid" && markerRead.marker.phase !== "stable") {
+      const firstSession = currentSession(this.dependencies.sessionProvider);
+      const firstStatus = verifyStableReads(
+        firstMarker,
+        firstSentinel,
+        firstSession,
+        identityFromMarker(firstMarker.marker),
+        firstSession ?? { status: "error", owner: null, sessionGeneration: null }
+      );
+      if (firstStatus !== null) {
         this.locked = true;
-        return result("blocked", "locked");
+        return result(firstStatus, "locked");
       }
-      if (markerRead.status === "valid" && sentinelRead.status === "valid") {
-        const session = currentSession(this.dependencies.sessionProvider);
-        if (session === null) {
-          this.locked = true;
-          return result("session_error", "locked");
+
+      const secondMarker = readA3Marker(this.dependencies.storage);
+      const secondSentinel = readA3Sentinel(this.dependencies.storage);
+      const secondSession = currentSession(this.dependencies.sessionProvider);
+      if (secondMarker.status !== "valid" || secondSentinel.status !== "valid" || secondSession === null) {
+        this.locked = true;
+        if (secondMarker.status === "read_error" || secondSentinel.status === "read_error") {
+          return result("storage_error", "locked");
         }
-        if (session.status === "unknown") return result("session_unknown", "locked");
-        if (session.status === "error") return result("session_error", "locked");
-        if (!sameSessionOwner(session, markerRead.marker.owner)) {
-          this.locked = true;
-          return result("stale", "locked");
-        }
-        this.locked = false;
-        return result("bootstrap_complete", "complete", this.completion(markerRead.marker, sentinelRead.sentinel, session));
+        if (secondSession === null) return result("session_error", "locked");
+        return result(secondMarker.status !== "valid" ? mapMarkerStatus(secondMarker.status) : mapSentinelStatus(secondSentinel.status), "locked");
       }
-      this.locked = true;
-      return result("blocked", "locked");
+      if (!sameMarkerSnapshot(firstMarker.marker, secondMarker.marker) ||
+        !sameSentinel(firstSentinel.sentinel, secondSentinel.sentinel) ||
+        secondSession.status !== firstSession?.status ||
+        !sameSessionOwner(secondSession, firstMarker.marker.owner)) {
+        this.locked = true;
+        return result("stale", "locked");
+      }
+      const secondStatus = verifyStableReads(
+        secondMarker,
+        secondSentinel,
+        secondSession,
+        identityFromMarker(firstMarker.marker),
+        firstSession as A3SessionSnapshot
+      );
+      if (secondStatus !== null) {
+        this.locked = true;
+        return result(secondStatus, "locked");
+      }
+      this.locked = false;
+      return result("bootstrap_complete", "complete", this.completion(secondMarker.marker, secondSentinel.sentinel, secondSession));
     });
   }
 
@@ -258,17 +372,25 @@ export class A3BootstrapCoordinator {
         return result("sentinel_mismatch", "locked");
       }
       const finalMarker = readA3Marker(this.dependencies.storage);
+      const finalSentinel = readA3Sentinel(this.dependencies.storage);
       const finalSession = currentSession(this.dependencies.sessionProvider);
-      if (finalMarker.status !== "valid" || finalSession === null ||
-        finalSession.status === "unknown" || finalSession.status === "error" ||
-        !sameSessionOwner(finalSession, markerRead.marker.owner) ||
-        finalMarker.marker.transitionId !== markerRead.marker.transitionId ||
-        finalMarker.marker.revision !== markerRead.marker.revision ||
-        finalMarker.marker.generation !== markerRead.marker.generation) {
-        return result("stale", "locked");
+      const finalStatus = verifyStableReads(
+        finalMarker,
+        finalSentinel,
+        finalSession,
+        identityFromMarker(markerRead.marker),
+        session
+      );
+      if (finalStatus !== null) {
+        this.locked = true;
+        return result(finalStatus, "locked");
+      }
+      if (finalMarker.status !== "valid" || finalSentinel.status !== "valid" || finalSession === null) {
+        this.locked = true;
+        return result("storage_error", "locked");
       }
       this.locked = false;
-      return result("recovered", "complete", this.completion(finalMarker.marker, sentinelRead.sentinel, finalSession));
+      return result("recovered", "complete", this.completion(finalMarker.marker, finalSentinel.sentinel, finalSession));
     });
   }
 
@@ -375,11 +497,20 @@ export class A3BootstrapCoordinator {
       const finalMarker = readA3Marker(this.dependencies.storage);
       const finalSentinel = readA3Sentinel(this.dependencies.storage);
       const finalSession = currentSession(this.dependencies.sessionProvider);
-      if (finalMarker.status !== "valid" || finalSentinel.status !== "valid" || finalSession === null ||
-        finalSession.status === "unknown" || finalSession.status === "error" ||
-        !sameSessionOwner(finalSession, owner) ||
-        !markerMatchesSentinel(finalMarker.marker, finalSentinel.sentinel)) {
-        return result("stale", "locked");
+      const finalStatus = verifyStableReads(
+        finalMarker,
+        finalSentinel,
+        finalSession,
+        identityFromMarker(stable),
+        session
+      );
+      if (finalStatus !== null) {
+        this.locked = true;
+        return result(finalStatus, "locked");
+      }
+      if (finalMarker.status !== "valid" || finalSentinel.status !== "valid" || finalSession === null) {
+        this.locked = true;
+        return result("storage_error", "locked");
       }
       this.locked = false;
       return result("bootstrap_complete", "complete", this.completion(finalMarker.marker, finalSentinel.sentinel, finalSession));

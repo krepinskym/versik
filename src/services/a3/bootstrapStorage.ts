@@ -264,12 +264,24 @@ export function sentinelFromMarker(marker: A3TransitionMarker): BootstrapSentine
   });
 }
 
+function sameOwner(a: WritableStorageOwner, b: WritableStorageOwner): boolean {
+  if (a.kind !== b.kind) return false;
+  return a.kind === "anonymous" || (b.kind === "authenticated" && a.userId === b.userId);
+}
+
+function sameNamespace(a: WritableStorageNamespace, b: WritableStorageNamespace): boolean {
+  if (a.kind !== b.kind || a.stateKey !== b.stateKey || a.initialSyncKey !== b.initialSyncKey || a.writable !== b.writable) {
+    return false;
+  }
+  return a.kind === "anonymous" || (b.kind === "authenticated" && a.userId === b.userId);
+}
+
 export function markerMatchesSentinel(marker: A3TransitionMarker, sentinel: BootstrapSentinel): boolean {
   return marker.revision === sentinel.revision &&
     marker.generation === sentinel.generation &&
     marker.transitionId === sentinel.transitionId &&
-    JSON.stringify(marker.owner) === JSON.stringify(sentinel.owner) &&
-    JSON.stringify(marker.namespace) === JSON.stringify(sentinel.namespace) &&
+    sameOwner(marker.owner, sentinel.owner) &&
+    sameNamespace(marker.namespace, sentinel.namespace) &&
     marker.stateKey === sentinel.stateKey &&
     marker.initialSyncKey === sentinel.initialSyncKey;
 }
