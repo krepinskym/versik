@@ -64,7 +64,7 @@ const cloudProfileSelect = "hearts,max_hearts,xp,streak,max_streak,last_active_d
 const cloudVersesSelect = "id,local_id,reference,text,translation,category,mastery_level,correct_count,mistakes_count,last_practiced_at,created_at,review_count";
 
 export function ProfileScreen() {
-  const { user, accountNamespace, authLoading, signOut, profile, verses, refreshProfile, exportJsonBackup, restoreFromJson, syncStatus } = useVersik();
+  const { user, accountNamespace, authLoading, signOut, profile, verses, exportJsonBackup, restoreFromJson, syncStatus } = useVersik();
 
   const localVersesDiagnostic = (() => {
     const seenIds = new Set<string>();
@@ -578,14 +578,7 @@ export function ProfileScreen() {
                 <span className="font-semibold text-emerald-600 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">Aktivní a plně funkční</span>
               </div>
             </CardContent>
-            <CardFooter className="bg-slate-50 p-6 flex flex-col sm:flex-row gap-3 justify-between items-center border-t border-slate-100">
-              <Button
-                variant="outline"
-                onClick={refreshProfile}
-                className="w-full sm:w-auto rounded-xl font-semibold border-slate-200"
-              >
-                Obnovit profil
-              </Button>
+            <CardFooter className="bg-slate-50 p-6 flex flex-col sm:flex-row gap-3 justify-end items-center border-t border-slate-100">
               <Button
                 variant="destructive"
                 onClick={signOut}

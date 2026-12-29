@@ -43,7 +43,6 @@ export interface VersikContextValue {
   authLoading: boolean;
   isSupabaseConfigured: boolean;
   signOut: () => Promise<void>;
-  refreshProfile: () => Promise<void>;
   // Verse management
   addVerse: (input: NewVerseInput) => Verse | null;
   updateVerse: (id: string, updates: Partial<Verse>) => void;
@@ -206,6 +205,53 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return eventSession;
   }, [blockIdentity]);
 
+  type OwnerBoundOperationContext = Readonly<{
+    operationId: string;
+    owner: AccountOwner;
+    namespace: AccountNamespace;
+    persistenceSession: PersistenceSession;
+    sessionGeneration: number;
+    identityEpoch: number;
+  }>;
+
+  const captureOperationContext = useCallback((): OwnerBoundOperationContext | null => {
+    const owner = ownerRef.current;
+    const namespace = namespaceRef.current;
+    const persistenceSession = sessionRef.current;
+    if (
+      owner === null ||
+      namespace === null ||
+      saveDisabledRef.current ||
+      persistenceSession.isBlocked() ||
+      persistenceSession.getState() === "error"
+    ) {
+      return null;
+    }
+
+    return Object.freeze({
+      operationId: generateEventId(),
+      owner,
+      namespace,
+      persistenceSession,
+      sessionGeneration: persistenceSession.getGeneration(),
+      identityEpoch: identityEpochRef.current,
+    });
+  }, []);
+
+  const isOperationContextActive = useCallback((context: OwnerBoundOperationContext): boolean => {
+    return (
+      ownerRef.current !== null &&
+      isSameAccountOwner(ownerRef.current, context.owner) &&
+      namespaceRef.current === context.namespace &&
+      sessionRef.current === context.persistenceSession &&
+      sessionRef.current.getGeneration() === context.sessionGeneration &&
+      identityEpochRef.current === context.identityEpoch &&
+      !saveDisabledRef.current &&
+      !context.persistenceSession.isBlocked() &&
+      context.persistenceSession.getState() !== "error"
+    );
+  }, []);
+
   const updateState = useCallback((updater: (prev: VersikState) => VersikState): VersikState => {
     const nextState = updater(stateRef.current);
     stateRef.current = nextState;
@@ -268,9 +314,19 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [applyIdentityResolution, blockIdentity]);
 
   function ensureAndLoadProfile(authUser: User): Promise<void> {
+    const context = captureOperationContext();
+    if (
+      context === null ||
+      context.owner.kind === "local_anonymous" ||
+      authUser.id !== context.owner.userId
+    ) {
+      return Promise.resolve();
+    }
+
     const map = profileLoadingMapRef.current;
-    if (map.has(authUser.id)) {
-      return map.get(authUser.id)!;
+    const operationKey = `${authUser.id}:${context.sessionGeneration}`;
+    if (map.has(operationKey)) {
+      return map.get(operationKey)!;
     }
 
     let resolvePromise!: () => void;
@@ -278,7 +334,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       resolvePromise = resolve;
     });
 
-    map.set(authUser.id, promise);
+    map.set(operationKey, promise);
 
     (async () => {
       try {
@@ -290,7 +346,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           .eq("id", authUser.id)
           .maybeSingle();
 
-        if (authUserIdRef.current !== authUser.id) {
+        if (!isOperationContextActive(context)) {
           resolvePromise();
           return;
         }
@@ -306,7 +362,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           console.error("Error: Cloud profile missing for authenticated user. Automatic creation from local state is forbidden.");
           setSyncStatus("error");
         } else {
-          const intent = loadInitialSyncIntent(namespaceRef.current?.initialSyncKey ?? "");
+          const intent = loadInitialSyncIntent(context.namespace.initialSyncKey);
           
           if (!intent) {
             setSyncStatus("local");
@@ -337,25 +393,25 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 intent.snapshot !== null &&
                 intent.expectedBatchCount !== null
               ) {
-                if (authUserIdRef.current === authUser.id) {
+                if (isOperationContextActive(context)) {
                   const alreadyCompleted = await completeInitialSync(intent.fencingToken);
 
-                  if (authUserIdRef.current !== authUser.id) {
+                  if (!isOperationContextActive(context)) {
                     resolvePromise();
                     return;
                   }
 
                   if (alreadyCompleted) {
-                    let completedIntent = await markInitialSyncCompleted(namespaceRef.current?.initialSyncKey ?? "", authUser.id, intent.fencingToken);
+                    let completedIntent = await markInitialSyncCompleted(context.namespace.initialSyncKey, authUser.id, intent.fencingToken);
 
-                    if (authUserIdRef.current !== authUser.id) {
+                    if (!isOperationContextActive(context)) {
                       resolvePromise();
                       return;
                     }
 
                     if (completedIntent === null) {
-                      const fallbackCompleted = loadInitialSyncIntent(namespaceRef.current?.initialSyncKey ?? "");
-                      if (authUserIdRef.current !== authUser.id) {
+                      const fallbackCompleted = loadInitialSyncIntent(context.namespace.initialSyncKey);
+                      if (!isOperationContextActive(context)) {
                         resolvePromise();
                         return;
                       }
@@ -393,7 +449,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                       intent.expectedBatchCount
                     );
 
-                    if (authUserIdRef.current !== authUser.id) {
+                    if (!isOperationContextActive(context)) {
                       resolvePromise();
                       return;
                     }
@@ -401,9 +457,9 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     if (returnedToken === null) {
                       setSyncStatus("error");
                     } else {
-                      const savedIntent = await saveInitialSyncLock(namespaceRef.current?.initialSyncKey ?? "", authUser.id, returnedToken);
+                      const savedIntent = await saveInitialSyncLock(context.namespace.initialSyncKey, authUser.id, returnedToken);
 
-                      if (authUserIdRef.current !== authUser.id) {
+                      if (!isOperationContextActive(context)) {
                         resolvePromise();
                         return;
                       }
@@ -420,8 +476,8 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                       ) {
                         verifiedIntent = savedIntent;
                       } else {
-                        const fallbackIntent = loadInitialSyncIntent(namespaceRef.current?.initialSyncKey ?? "");
-                        if (authUserIdRef.current !== authUser.id) {
+                        const fallbackIntent = loadInitialSyncIntent(context.namespace.initialSyncKey);
+                        if (!isOperationContextActive(context)) {
                           resolvePromise();
                           return;
                         }
@@ -446,7 +502,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                           verifiedIntent.snapshot
                         );
 
-                        if (authUserIdRef.current !== authUser.id) {
+                        if (!isOperationContextActive(context)) {
                           resolvePromise();
                           return;
                         }
@@ -456,7 +512,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                         } else {
                           const completionSuccess = await completeInitialSync(returnedToken);
 
-                          if (authUserIdRef.current !== authUser.id) {
+                          if (!isOperationContextActive(context)) {
                             resolvePromise();
                             return;
                           }
@@ -464,16 +520,16 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                           if (!completionSuccess) {
                             setSyncStatus("error");
                           } else {
-                            let completedIntent = await markInitialSyncCompleted(namespaceRef.current?.initialSyncKey ?? "", authUser.id, returnedToken);
+                            let completedIntent = await markInitialSyncCompleted(context.namespace.initialSyncKey, authUser.id, returnedToken);
 
-                            if (authUserIdRef.current !== authUser.id) {
+                            if (!isOperationContextActive(context)) {
                               resolvePromise();
                               return;
                             }
 
                             if (completedIntent === null) {
-                              const fallbackCompleted = loadInitialSyncIntent(namespaceRef.current?.initialSyncKey ?? "");
-                              if (authUserIdRef.current !== authUser.id) {
+                              const fallbackCompleted = loadInitialSyncIntent(context.namespace.initialSyncKey);
+                              if (!isOperationContextActive(context)) {
                                 resolvePromise();
                                 return;
                               }
@@ -515,18 +571,18 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               }
             } else if (intent.status === "pending") {
               setSyncStatus("syncing");
-              if (authUserIdRef.current === authUser.id) {
+              if (isOperationContextActive(context)) {
                 const fencingToken = await acquireInitialSyncLock(intent.secret, intent.expectedBatchCount);
                 
-                if (authUserIdRef.current !== authUser.id) {
+                if (!isOperationContextActive(context)) {
                   resolvePromise();
                   return;
                 }
 
                 if (fencingToken !== null) {
-                  const savedIntent = await saveInitialSyncLock(namespaceRef.current?.initialSyncKey ?? "", authUser.id, fencingToken);
+                  const savedIntent = await saveInitialSyncLock(context.namespace.initialSyncKey, authUser.id, fencingToken);
                   
-                  if (authUserIdRef.current !== authUser.id) {
+                  if (!isOperationContextActive(context)) {
                     resolvePromise();
                     return;
                   }
@@ -535,8 +591,8 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   if (savedIntent !== null && savedIntent.userId === authUser.id && savedIntent.fencingToken === fencingToken && savedIntent.status === "in_progress") {
                     isSuccess = true;
                   } else {
-                    const fallbackIntent = loadInitialSyncIntent(namespaceRef.current?.initialSyncKey ?? "");
-                    if (authUserIdRef.current !== authUser.id) {
+                    const fallbackIntent = loadInitialSyncIntent(context.namespace.initialSyncKey);
+                    if (!isOperationContextActive(context)) {
                       resolvePromise();
                       return;
                     }
@@ -567,14 +623,14 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         resolvePromise();
       } catch (err) {
-        if (authUserIdRef.current === authUser.id) {
+        if (isOperationContextActive(context)) {
           console.error("Profile sync exception:", err);
           setSyncStatus("error");
         }
         resolvePromise();
       } finally {
-        if (map.get(authUser.id) === promise) {
-          map.delete(authUser.id);
+        if (map.get(operationKey) === promise) {
+          map.delete(operationKey);
         }
       }
     })();
@@ -622,10 +678,15 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return;
     }
 
+    const context = captureOperationContext();
+    if (context === null) {
+      return;
+    }
+
     const sequenceId = ++saveSequenceRef.current;
 
-    saveLocalStateSafe(state, sessionRef.current).then((result) => {
-      if (sequenceId !== saveSequenceRef.current) {
+    saveLocalStateSafe(state, context.persistenceSession).then((result) => {
+      if (sequenceId !== saveSequenceRef.current || !isOperationContextActive(context)) {
         return;
       }
 
@@ -645,16 +706,14 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setSyncStatus("error");
       }
     });
-  }, [state, isInitialized]);
+  }, [captureOperationContext, isInitialized, isOperationContextActive, state]);
 
   const prepareLocalStateSnapshot = useCallback(async (): Promise<
     | { status: "success"; state: VersikState }
     | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" | "stale" }
   > => {
-    if (isHydratingRef.current) {
-      return { status: "blocked" };
-    }
-    if (saveDisabledRef.current || sessionRef.current.isBlocked() || sessionRef.current.getState() === "error") {
+    const context = captureOperationContext();
+    if (context === null || isHydratingRef.current) {
       return { status: "blocked" };
     }
 
@@ -662,16 +721,13 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (isHydratingRef.current) {
         return { status: "blocked" };
       }
-      if (saveDisabledRef.current || sessionRef.current.isBlocked()) {
+      if (!isOperationContextActive(context) || isHydratingRef.current) {
         return { status: "blocked" };
       }
 
-      await flushPersistenceQueue(sessionRef.current.getStorageKey());
+      await flushPersistenceQueue(context.persistenceSession.getStorageKey());
 
-      if (isHydratingRef.current) {
-        return { status: "blocked" };
-      }
-      if (saveDisabledRef.current || sessionRef.current.isBlocked()) {
+      if (!isOperationContextActive(context) || isHydratingRef.current) {
         return { status: "blocked" };
       }
 
@@ -686,18 +742,18 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return { status: "error" };
       }
 
-      if (isHydratingRef.current) {
+      if (!isOperationContextActive(context) || isHydratingRef.current) {
         return { status: "blocked" };
       }
 
       let res: PersistenceSaveResult;
       try {
-        res = await saveLocalStateSafe(clonedState, sessionRef.current);
+        res = await saveLocalStateSafe(clonedState, context.persistenceSession);
       } catch {
         return { status: "error" };
       }
 
-      if (isHydratingRef.current) {
+      if (!isOperationContextActive(context) || isHydratingRef.current) {
         return { status: "blocked" };
       }
 
@@ -722,30 +778,31 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
 
     return { status: "state_changed" };
-  }, []);
+  }, [captureOperationContext, isOperationContextActive]);
 
   const prepareInitialSyncSnapshot = useCallback(async (): Promise<
     | { status: "success"; intent: InitialSyncIntent }
     | { status: "error" | "conflict" | "no_web_locks" | "state_changed" | "blocked" | "stale" | "snapshot_unavailable" }
   > => {
-    if (isHydratingRef.current) {
+    const context = captureOperationContext();
+    if (context === null || isHydratingRef.current) {
       return { status: "blocked" };
     }
     try {
       const localResult = await prepareLocalStateSnapshot();
-      if (isHydratingRef.current) {
+      if (!isOperationContextActive(context) || isHydratingRef.current) {
         return { status: "blocked" };
       }
       if (localResult.status !== "success") {
         return localResult;
       }
 
-      if (isHydratingRef.current) {
+      if (!isOperationContextActive(context) || isHydratingRef.current) {
         return { status: "blocked" };
       }
 
-      const intent = await saveInitialSyncSnapshot(namespaceRef.current?.initialSyncKey ?? "", localResult.state);
-      if (isHydratingRef.current) {
+      const intent = await saveInitialSyncSnapshot(context.namespace.initialSyncKey, localResult.state);
+      if (!isOperationContextActive(context) || isHydratingRef.current) {
         return { status: "blocked" };
       }
       if (intent === null) {
@@ -756,7 +813,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     } catch {
       return { status: "snapshot_unavailable" };
     }
-  }, [prepareLocalStateSnapshot]);
+  }, [captureOperationContext, isOperationContextActive, prepareLocalStateSnapshot]);
 
   // Helper to append outbox event with single generated event_id
   const createOutboxEvent = (type: OutboxEventType, payload: Record<string, any>, createdAtIso?: string): OutboxEvent => ({
@@ -1297,27 +1354,44 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     isHydratingRef.current = true;
     saveSequenceRef.current += 1;
 
+    const initialContext = captureOperationContext();
+    if (initialContext === null) {
+      isHydratingRef.current = false;
+      return { status: "blocked" };
+    }
+    initialContext.persistenceSession.invalidatePendingWrites();
+    const context = captureOperationContext();
+    if (context === null) {
+      isHydratingRef.current = false;
+      return { status: "blocked" };
+    }
+
     try {
-      const lockResult = await runWithInitialSyncRestoreLock(namespaceRef.current?.initialSyncKey ?? "", async () => {
-        sessionRef.current.invalidatePendingWrites();
-        await flushPersistenceQueue(sessionRef.current.getStorageKey());
+      const lockResult = await runWithInitialSyncRestoreLock(context.namespace.initialSyncKey, async () => {
+        if (!isOperationContextActive(context)) {
+          return { status: "blocked" as const };
+        }
+
+        await flushPersistenceQueue(context.persistenceSession.getStorageKey());
 
         if (
-          !isHydratingRef.current ||
-          saveDisabledRef.current ||
-          sessionRef.current.isBlocked() ||
-          sessionRef.current.getState() === "error"
+          !isOperationContextActive(context) ||
+          !isHydratingRef.current
         ) {
           return { status: "blocked" as const };
         }
 
-        const expectedBaseline = sessionRef.current.getLastConfirmedJson();
+        const expectedBaseline = context.persistenceSession.getLastConfirmedJson();
 
         const result = await replaceLocalStateSafe(
           importedState,
-          sessionRef.current,
+          context.persistenceSession,
           expectedBaseline
         );
+
+        if (!isOperationContextActive(context)) {
+          return { status: "blocked" as const };
+        }
 
         if (result.status === "success") {
           updateState(() => importedState);
@@ -1340,6 +1414,10 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return { status: "error" as const };
       });
 
+      if (!isOperationContextActive(context)) {
+        return { status: "blocked" };
+      }
+
       if (lockResult.status === "blocked") {
         return { status: "blocked" };
       }
@@ -1354,7 +1432,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     } finally {
       isHydratingRef.current = false;
     }
-  }, [updateState]);
+  }, [captureOperationContext, isOperationContextActive, updateState]);
 
   const exportJsonBackup = useCallback((): string => {
     return exportVersikStateJson(stateRef.current);
@@ -1374,7 +1452,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       authLoading,
       isSupabaseConfigured,
       signOut,
-      refreshProfile,
       addVerse,
       updateVerse,
       deleteVerse,
@@ -1402,7 +1479,6 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       user,
       authLoading,
       signOut,
-      refreshProfile,
       addVerse,
       updateVerse,
       deleteVerse,
