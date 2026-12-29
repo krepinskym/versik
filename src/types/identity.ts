@@ -78,8 +78,21 @@ export type SessionFence = Readonly<{
 
 export type IdentityFence = Readonly<{
   readonly identityRevision: number;
+  readonly generation: number;
   readonly owner: WritableStorageOwner;
 }>;
+
+export type IdentityFenceSnapshot = Readonly<{
+  readonly markerRevision: number;
+  readonly generation: number;
+}>;
+
+export interface IdentityFencingAuthority {
+  /** Synchronous, local, side-effect-free read of the shared in-memory fence. */
+  getSnapshot(): IdentityFenceSnapshot;
+  /** May advance only while the caller holds versik:ownership:v2. */
+  advanceForTransition(markerRevision: number): IdentityFenceSnapshot | null;
+}
 
 export type TransitionPhase =
   | "preparing"
@@ -163,16 +176,21 @@ export function freezeConsistentStorageContext(context: ConsistentStorageContext
   return freezeStorageContext(context) as ConsistentStorageContext;
 }
 
+export function freezeWritableOwner(owner: WritableStorageOwner): WritableStorageOwner {
+  return cloneOwner(owner) as WritableStorageOwner;
+}
+
 export function freezeSessionFence(fence: SessionFence): SessionFence {
   return Object.freeze({
     sessionGeneration: fence.sessionGeneration,
-    owner: cloneOwner(fence.owner) as WritableStorageOwner,
+    owner: freezeWritableOwner(fence.owner),
   });
 }
 
 export function freezeIdentityFence(fence: IdentityFence): IdentityFence {
   return Object.freeze({
     identityRevision: fence.identityRevision,
-    owner: cloneOwner(fence.owner) as WritableStorageOwner,
+    generation: fence.generation,
+    owner: freezeWritableOwner(fence.owner),
   });
 }

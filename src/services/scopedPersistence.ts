@@ -1,6 +1,8 @@
 import type {
   ConsistentStorageContext,
   IdentityFence,
+  IdentityFenceSnapshot,
+  IdentityFencingAuthority,
   ScopedPersistenceResult,
   SessionFence,
   StorageContext,
@@ -24,15 +26,12 @@ import {
   freezeSessionFence,
 } from "@/types/identity";
 
-export interface ScopedPersistenceGenerationProvider {
-  getGeneration(): number;
-}
-
 export interface ScopedPersistenceDependencies {
   readonly storage: IdentityStorageProvider;
   readonly locks: IdentityLockProvider;
   readonly sessionProvider: IdentitySessionProvider;
-  readonly generationProvider: ScopedPersistenceGenerationProvider;
+  readonly fencingAuthority: IdentityFencingAuthority;
+  /** Must be synchronous, local, side-effect-free, and non-reentrant. */
   readonly isContextCurrent: () => boolean;
 }
 
@@ -88,6 +87,11 @@ function isConsistentWritableContext(
   }
 
   if (!context.namespace.writable || !sameOwner(context.owner, sessionFence.owner) || !sameOwner(context.owner, identityFence.owner)) {
+    return false;
+  }
+
+  if (!Number.isInteger(identityFence.identityRevision) || identityFence.identityRevision < 1 ||
+      !Number.isInteger(identityFence.generation) || identityFence.generation < 0) {
     return false;
   }
 
@@ -180,23 +184,31 @@ export function createScopedPersistenceSession(
 
   if (
     typeof dependencies.isContextCurrent !== "function" ||
-    typeof dependencies.generationProvider?.getGeneration !== "function"
+    typeof dependencies.fencingAuthority?.getSnapshot !== "function"
   ) {
-    throw new TypeError("Scoped persistence requires context and generation providers");
+    throw new TypeError("Scoped persistence requires context and fencing providers");
   }
 
   const frozenContext = freezeConsistentStorageContext(context);
   const frozenSessionFence = freezeSessionFence(sessionFence);
   const frozenIdentityFence = freezeIdentityFence(identityFence);
-  let capturedGeneration: number;
+  let capturedFence: IdentityFenceSnapshot;
   try {
-    capturedGeneration = dependencies.generationProvider.getGeneration();
+    capturedFence = dependencies.fencingAuthority.getSnapshot();
   } catch {
-    throw new TypeError("Scoped persistence generation is unavailable");
+    throw new TypeError("Scoped persistence fencing is unavailable");
   }
 
-  if (!Number.isInteger(capturedGeneration) || capturedGeneration < 0) {
-    throw new TypeError("Scoped persistence generation is invalid");
+  if (
+    !Number.isInteger(capturedFence.generation) ||
+    capturedFence.generation < 0 ||
+    !Number.isInteger(capturedFence.markerRevision) ||
+    capturedFence.markerRevision < 1 ||
+    capturedFence.markerRevision !== expectedMarkerRevision ||
+    capturedFence.generation !== frozenIdentityFence.generation ||
+    frozenIdentityFence.identityRevision !== expectedMarkerRevision
+  ) {
+    throw new TypeError("Scoped persistence fencing is inconsistent");
   }
 
   const storageKey = frozenContext.namespace.stateKey;
@@ -205,7 +217,7 @@ export function createScopedPersistenceSession(
     storageKey,
     sessionFence: frozenSessionFence,
     identityFence: frozenIdentityFence,
-    generation: capturedGeneration,
+    generation: capturedFence.generation,
     expectedMarkerRevision,
     baseline,
   });
@@ -219,10 +231,18 @@ export function createScopedPersistenceSession(
     }
   };
 
-  const currentGeneration = (): number | null => {
+  const currentFence = (): IdentityFenceSnapshot | null => {
     try {
-      const value = dependencies.generationProvider.getGeneration();
-      return Number.isInteger(value) && value >= 0 ? value : null;
+      const value = dependencies.fencingAuthority.getSnapshot();
+      if (
+        !Number.isInteger(value.generation) ||
+        value.generation < 0 ||
+        !Number.isInteger(value.markerRevision) ||
+        value.markerRevision < 1
+      ) {
+        return null;
+      }
+      return value;
     } catch {
       return null;
     }
@@ -232,7 +252,12 @@ export function createScopedPersistenceSession(
     if (invalidated || !isCurrentContext()) {
       return Promise.resolve(serializeResult("stale"));
     }
-    if (currentGeneration() !== captured.generation) {
+    const initialFence = currentFence();
+    if (
+      initialFence === null ||
+      initialFence.generation !== captured.generation ||
+      initialFence.markerRevision !== captured.expectedMarkerRevision
+    ) {
       return Promise.resolve(serializeResult("stale"));
     }
     if (typeof serializedState !== "string") {
@@ -240,7 +265,14 @@ export function createScopedPersistenceSession(
     }
 
     return enqueueScoped(async () => {
-      if (invalidated || !isCurrentContext() || currentGeneration() !== captured.generation) {
+      const queuedFence = currentFence();
+      if (
+        invalidated ||
+        !isCurrentContext() ||
+        queuedFence === null ||
+        queuedFence.generation !== captured.generation ||
+        queuedFence.markerRevision !== captured.expectedMarkerRevision
+      ) {
         return serializeResult("stale");
       }
 
@@ -253,7 +285,14 @@ export function createScopedPersistenceSession(
           IDENTITY_OWNERSHIP_LOCK,
           { mode: "exclusive" },
           async () => {
-            if (invalidated || !isCurrentContext() || currentGeneration() !== captured.generation) {
+            const lockedFence = currentFence();
+            if (
+              invalidated ||
+              !isCurrentContext() ||
+              lockedFence === null ||
+              lockedFence.generation !== captured.generation ||
+              lockedFence.markerRevision !== captured.expectedMarkerRevision
+            ) {
               return serializeResult("stale");
             }
 
@@ -274,6 +313,7 @@ export function createScopedPersistenceSession(
               return serializeResult("blocked");
             }
 
+            const sessionFenceSnapshot = currentFence();
             if (
               currentSession.owner === null ||
               !sameOwner(currentSession.owner, captured.sessionFence.owner) ||
@@ -281,7 +321,9 @@ export function createScopedPersistenceSession(
               !sameOwner(currentSession.owner, captured.identityFence.owner) ||
               invalidated ||
               !isCurrentContext() ||
-              currentGeneration() !== captured.generation
+              sessionFenceSnapshot === null ||
+              sessionFenceSnapshot.generation !== captured.generation ||
+              sessionFenceSnapshot.markerRevision !== captured.expectedMarkerRevision
             ) {
               return serializeResult("stale");
             }
@@ -301,10 +343,13 @@ export function createScopedPersistenceSession(
               return serializeResult("conflict");
             }
 
+            const finalFence = currentFence();
             if (
               invalidated ||
               !isCurrentContext() ||
-              currentGeneration() !== captured.generation ||
+              finalFence === null ||
+              finalFence.generation !== captured.generation ||
+              finalFence.markerRevision !== captured.expectedMarkerRevision ||
               marker.revision !== captured.expectedMarkerRevision ||
               currentSession.sessionGeneration !== captured.sessionFence.sessionGeneration
             ) {
@@ -324,7 +369,15 @@ export function createScopedPersistenceSession(
           }
         );
 
-        if (result.status === "success" && (invalidated || !isCurrentContext() || currentGeneration() !== captured.generation)) {
+        const publishedFence = currentFence();
+        if (
+          result.status === "success" &&
+          (invalidated ||
+            !isCurrentContext() ||
+            publishedFence === null ||
+            publishedFence.generation !== captured.generation ||
+            publishedFence.markerRevision !== captured.expectedMarkerRevision)
+        ) {
           return serializeResult("stale");
         }
         return result;
@@ -346,7 +399,12 @@ export function createScopedPersistenceSession(
       invalidated = true;
     },
     isStale() {
-      return invalidated || !isCurrentContext() || currentGeneration() !== captured.generation;
+      const fence = currentFence();
+      return invalidated ||
+        !isCurrentContext() ||
+        fence === null ||
+        fence.generation !== captured.generation ||
+        fence.markerRevision !== captured.expectedMarkerRevision;
     },
   };
 }
