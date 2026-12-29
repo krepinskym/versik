@@ -114,6 +114,16 @@ function sameSessionOwner(session: A3SessionSnapshot, owner: WritableStorageOwne
     session.owner !== null && sameOwner(session.owner, owner);
 }
 
+function sameSessionSnapshot(a: A3SessionSnapshot, b: A3SessionSnapshot): boolean {
+  if (a.status !== b.status || a.status === "unknown" || a.status === "error" ||
+    b.status === "unknown" || b.status === "error" ||
+    a.owner === null || b.owner === null ||
+    a.sessionGeneration !== b.sessionGeneration) {
+    return false;
+  }
+  return sameSessionOwner(a, b.owner);
+}
+
 function writableNamespace(owner: WritableStorageOwner): WritableStorageNamespace {
   const namespace = createStorageNamespace(owner);
   if (!namespace.writable) {
@@ -256,8 +266,8 @@ function verifyStableReads(
   if (session === null) return "session_error";
   if (session.status === "unknown") return "session_unknown";
   if (session.status === "error") return "session_error";
+  if (!sameSessionSnapshot(session, expectedSession)) return "stale";
   if (!sameSessionOwner(session, expected.owner)) return "stale";
-  if (session.status !== expectedSession.status) return "stale";
   return null;
 }
 
@@ -313,7 +323,8 @@ export class A3BootstrapCoordinator {
       }
       if (!sameMarkerSnapshot(firstMarker.marker, secondMarker.marker) ||
         !sameSentinel(firstSentinel.sentinel, secondSentinel.sentinel) ||
-        secondSession.status !== firstSession?.status ||
+        firstSession === null ||
+        !sameSessionSnapshot(secondSession, firstSession) ||
         !sameSessionOwner(secondSession, firstMarker.marker.owner)) {
         this.locked = true;
         return result("stale", "locked");
@@ -473,6 +484,7 @@ export class A3BootstrapCoordinator {
       if (postSentinelSession === null) return result("session_error", "locked");
       if (postSentinelSession.status === "unknown") return result("session_unknown", "locked");
       if (postSentinelSession.status === "error") return result("session_error", "locked");
+      if (!sameSessionSnapshot(postSentinelSession, session)) return result("stale", "locked");
       if (!sameSessionOwner(postSentinelSession, owner)) return result("stale", "locked");
 
       try {
