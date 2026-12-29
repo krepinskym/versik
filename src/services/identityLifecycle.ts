@@ -27,7 +27,7 @@ export function classifyIdentityEvent(
     if (currentOwner?.kind === "authenticated" && currentOwner.userId === eventUserId) {
       return "preserve";
     }
-    return "blocked";
+    return "transition";
   }
 
   if (

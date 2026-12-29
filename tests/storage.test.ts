@@ -32,6 +32,35 @@ class FakeLocalStorage {
   }
 }
 
+class ControlledLocks {
+  private pending: Array<{
+    callback: () => Promise<unknown> | unknown;
+    resolve: (value: unknown) => void;
+    reject: (reason?: unknown) => void;
+  }> = [];
+
+  request(_name: string, _options: unknown, callback: () => Promise<unknown> | unknown) {
+    return new Promise((resolve, reject) => {
+      this.pending.push({ callback, resolve, reject });
+    });
+  }
+
+  get size() {
+    return this.pending.length;
+  }
+
+  async releaseNext() {
+    const request = this.pending.shift();
+    if (!request) throw new Error("No pending lock request");
+
+    try {
+      request.resolve(await request.callback());
+    } catch (error) {
+      request.reject(error);
+    }
+  }
+}
+
 const storage = new FakeLocalStorage();
 
 Object.defineProperty(globalThis, "localStorage", {
@@ -61,6 +90,14 @@ describe("local persistence", () => {
     storage.clear();
     storage.failReads = false;
     storage.failWrites = false;
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        locks: {
+          request: async (_name: string, _options: unknown, callback: () => unknown) => callback(),
+        },
+      },
+    });
   });
 
   it("loads a valid snapshot and preserves it after a new session is opened", async () => {
@@ -90,13 +127,30 @@ describe("local persistence", () => {
     expect(loaded.session.isBlocked()).toBe(true);
   });
 
-  it("serializes writes and rejects a stale second baseline", async () => {
-    const loaded = loadLocalStateWithSession(localNamespace);
-    const first = await saveLocalStateSafe(makeState(10), loaded.session);
-    const second = await saveLocalStateSafe(makeState(20), loaded.session);
+  it("serializes concurrent writes and rejects a stale second baseline", async () => {
+    const locks = new ControlledLocks();
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { locks },
+    });
 
-    expect(first.status).toBe("success");
-    expect(second.status).toBe("conflict");
+    const firstSession = createPersistenceSession(localNamespace.stateKey, null, "ready");
+    const secondSession = createPersistenceSession(localNamespace.stateKey, null, "ready");
+    const first = saveLocalStateSafe(makeState(10), firstSession);
+    const second = saveLocalStateSafe(makeState(20), secondSession);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(locks.size).toBe(1);
+
+    await locks.releaseNext();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(locks.size).toBe(1);
+
+    await locks.releaseNext();
+    expect((await first).status).toBe("success");
+    expect((await second).status).toBe("conflict");
     expect(loadLocalStateWithSession(localNamespace).state.profile.xp).toBe(10);
   });
 

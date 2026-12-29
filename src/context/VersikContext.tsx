@@ -301,7 +301,23 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       try {
         const resolution = await resolveAccountIdentity();
         if (!isMounted || sequence !== authEventSequenceRef.current || transitionEpoch !== identityEpochRef.current) return;
-        const applied = await applyIdentityResolution(resolution, eventSession, sequence, transitionEpoch);
+
+        let resolvedSession = eventSession;
+        if (resolution.status === "ready" && resolution.owner.kind !== "local_anonymous" && resolvedSession === null) {
+          const currentSession = await supabase.auth.getSession();
+          if (
+            currentSession.error ||
+            currentSession.data.session === null ||
+            currentSession.data.session.user.id !== resolution.owner.userId
+          ) {
+            blockIdentity();
+            return;
+          }
+          resolvedSession = currentSession.data.session.user;
+        }
+
+        if (!isMounted || sequence !== authEventSequenceRef.current || transitionEpoch !== identityEpochRef.current) return;
+        const applied = await applyIdentityResolution(resolution, resolvedSession, sequence, transitionEpoch);
         if (!isMounted || sequence !== authEventSequenceRef.current || transitionEpoch !== identityEpochRef.current) return;
         if (applied.status !== "ready" || resolution.status !== "ready") return;
 

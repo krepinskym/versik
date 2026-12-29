@@ -71,9 +71,35 @@ describe("identity lifecycle", () => {
     }
   });
 
-  it("blocks ambiguous refreshes and recovery events instead of guessing", () => {
+  it("blocks ambiguous refreshes but starts a recoverable transition for recovery", () => {
     expect(classifyIdentityEvent("TOKEN_REFRESHED", null, "11111111-1111-4111-8111-111111111111")).toBe("blocked");
-    expect(classifyIdentityEvent("PASSWORD_RECOVERY", null, "11111111-1111-4111-8111-111111111111")).toBe("blocked");
+    expect(classifyIdentityEvent("PASSWORD_RECOVERY", null, "11111111-1111-4111-8111-111111111111")).toBe("transition");
+    expect(classifyIdentityEvent("PASSWORD_RECOVERY", null, null)).toBe("transition");
+  });
+
+  it("transitions recovery away from an old owner unless the event proves the same owner", () => {
+    const first = authenticated("11111111-1111-4111-8111-111111111111");
+    expect(classifyIdentityEvent("PASSWORD_RECOVERY", first, first.userId)).toBe("preserve");
+    expect(classifyIdentityEvent("PASSWORD_RECOVERY", first, "22222222-2222-4222-8222-222222222222")).toBe("transition");
+    expect(classifyIdentityEvent("PASSWORD_RECOVERY", first, null)).toBe("transition");
+  });
+
+  it("allows a later sign-in or refresh to supersede recovery work", () => {
+    const first = authenticated("11111111-1111-4111-8111-111111111111");
+    const second = authenticated("22222222-2222-4222-8222-222222222222");
+
+    expect(classifyIdentityEvent("PASSWORD_RECOVERY", first, null)).toBe("transition");
+    expect(classifyIdentityEvent("SIGNED_IN", first, second.userId)).toBe("transition");
+    expect(classifyIdentityEvent("TOKEN_REFRESHED", first, second.userId)).toBe("blocked");
+  });
+
+  it("keeps recovery writes unavailable until a resolved namespace is applied", () => {
+    const local = { kind: "local_anonymous" } as AccountOwner;
+    const account = authenticated("11111111-1111-4111-8111-111111111111");
+
+    expect(classifyIdentityEvent("PASSWORD_RECOVERY", null, null)).toBe("transition");
+    expect(classifyIdentityEvent("PASSWORD_RECOVERY", local, account.userId)).toBe("transition");
+    expect(createAccountNamespace(local).stateKey).not.toBe(createAccountNamespace(account).stateKey);
   });
 
   it("handles rapid fake Auth events deterministically", () => {
