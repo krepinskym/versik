@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest';
+import { emptySnapshot, eventSchema, mastery, metrics, project, type Event, type Verse } from '../src/lib/versik';
+import { lessonTasks, makeTask, normalize, recallScore } from '../src/lib/exercises';
+import { backupExport, csvExport, jsonExport, readTransfer } from '../src/lib/transfer';
+
+const at = '2026-09-15T10:00:00.000Z';
+const verse: Verse = { id:'v1', reference:'Žalm 1,1', text:'Jedno slovo následuje druhé.', translation:'ČEP', category:'Obecné', createdAt:at, lastPracticedAt:null, correctCount:0, mistakesCount:0 };
+function answer(id: number, score: number, time = at, day = '2026-09-15'): Event {
+  return eventSchema.parse({kind:'answer', id:`10000000-0000-4000-8000-${String(id).padStart(12,'0')}`, occurred_at:time, payload:{mode:'order', verseId:verse.id, score, day, lesson:'l1'}});
+}
+
+describe('pokrok a synchronizace', () => {
+  it('nezapočítá stejnou odpověď dvakrát a sloučí nezávislé odpovědi', () => {
+    const base = {...emptySnapshot(), verses:[verse]};
+    const a = answer(1,100), b = answer(2,100,'2026-09-15T10:01:00.000Z');
+    const s = project(base,[b,a,b,a]);
+    expect(s.verses[0].correctCount).toBe(2);
+    expect(mastery(s.verses[0])).toBe(2);
+    expect(metrics(s,Date.parse(b.occurred_at)).xp).toBe(20);
+  });
+  it('odečítá a automaticky doplňuje srdíčka, počítá i nejdelší sérii', () => {
+    const s = project(emptySnapshot(),[answer(1,100,'2026-09-14T10:00:00Z','2026-09-14'),answer(2,0),answer(3,0)]);
+    const m = metrics(s, Date.parse('2026-09-15T10:31:00Z'));
+    expect(m.hearts).toBe(4);
+    expect(new Date(m.next).toISOString()).toBe('2026-09-15T11:00:00.000Z');
+    expect(m.best).toBe(2);
+    expect(metrics(s,Date.parse('2026-09-18T10:00:00Z')).streak).toBe(0);
+  });
+  it('souběžná úprava neobnoví smazaný verš', () => {
+    const del = eventSchema.parse({ ...answer(1,0), kind:'delete', payload:{id:verse.id} });
+    const edit = eventSchema.parse({ ...answer(2,0), kind:'save', payload:{verses:[verse],onlyExisting:true} });
+    expect(project({...emptySnapshot(),verses:[verse]},[edit,del]).verses).toEqual([]);
+  });
+});
+
+describe('procvičování', () => {
+  it('funguje s prázdnou knihovnou a dává všechny režimy i s jediným veršem', () => {
+    expect(lessonTasks([])).toEqual([]);
+    expect(new Set(lessonTasks([verse]).map(t => t.mode))).toEqual(new Set(['order','blanks','quiz','vanishing']));
+    const quiz = makeTask(verse,'quiz',[verse]);
+    expect(quiz.options).toContain(quiz.solution);
+    expect(new Set(quiz.options.map(normalize)).size).toBe(quiz.options.length);
+  });
+  it('toleruje velikost písmen a interpunkci, odhalí změněné pořadí a vrací částečné skóre', () => {
+    expect(recallScore(verse.text,'JEDNO slovo následuje druhé!')).toBe(100);
+    expect(recallScore(verse.text,'Jedno následuje slovo druhé')).toBeLessThan(100);
+    expect(recallScore(verse.text,'Jedno slovo následuje')).toBe(75);
+  });
+});
+
+describe('přenášení knihovny', () => {
+  it('CSV zachová BOM, uvozovky, středníky, víceřádkový text a bezpečně exportuje vzorce', () => {
+    const v = {...verse, text:'=úvod; "text"\nna více řádcích'};
+    const csv = csvExport([v]);
+    expect(csv.startsWith('\uFEFFid;')).toBe(true);
+    expect(csv).toContain('"\'=úvod');
+    expect(readTransfer(csv,'knihovna.csv').verses).toEqual([v]);
+  });
+  it('JSON zachová ID a záloha obnoví i pokrok, neplatný kalendářní den se odmítne', () => {
+    const state = project({...emptySnapshot(),verses:[verse]},[answer(1,100)]);
+    expect(readTransfer(jsonExport(state.verses),'verze.json').verses[0].id).toBe(verse.id);
+    expect(readTransfer(backupExport(state),'zaloha.json').snapshot).toEqual(state);
+    expect(() => readTransfer(backupExport(state).replace('2026-09-15"','2026-09-33"'),'zaloha.json')).toThrow();
+    expect(() => readTransfer('reference;text\nŽalm;"neukončeno','knihovna.csv')).toThrow();
+  });
+});

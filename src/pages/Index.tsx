@@ -1,19 +1,30 @@
-// Update this page (the content is just a fallback if you fail to update the page)
+import { ArrowDownRight, ArrowRight, BookOpen, Check, ChevronRight, CircleHelp, Clock3, Flame, Layers3, PencilLine, Plus, Sparkles, Target, Trophy, Zap } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { StudyArt } from '@/components/StudyArt';
+import { useSession, useStudy } from '@/context/StudyContext';
+import { dateLabel, mastery, modeNames, modes, previousDay, recommendations } from '@/lib/versik';
 
-import { MadeWithDyad } from "@/components/made-with-dyad";
-
-const Index = () => {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-100">
-      <div className="text-center">
-        <h1 className="text-4xl font-bold mb-4">Welcome to Your Blank App</h1>
-        <p className="text-xl text-gray-600">
-          Start building your amazing project here!
-        </p>
-      </div>
-      <MadeWithDyad />
-    </div>
-  );
-};
-
-export default Index;
+const modeIcons = [Layers3, PencilLine, CircleHelp, Sparkles];
+export default function Index() {
+  const {session} = useSession();
+  const {data, stats} = useStudy();
+  const name = data.settings.name || session?.user.email?.split('@')[0];
+  const next = recommendations(data.verses)[0];
+  const goalPct = Math.min(100, Math.round(stats.todayXp / data.settings.goal * 100));
+  const todayLabel = new Intl.DateTimeFormat('cs', {weekday: 'long', day: 'numeric', month: 'long'}).format(new Date());
+  const activity = Object.entries(stats.days).filter(([, v]) => v.exercises).sort(([a], [b]) => b.localeCompare(a)).slice(0, 3);
+  return <div className="home-page">
+    <div className="home-intro"><div><p className="eyebrow text-accent flex items-center gap-2"><span className="date-dot"/> {todayLabel}</p><h1>{name ? `Ahoj, ${name}!` : 'Vítejte ve Veršíku!'} <span className="wave">✦</span></h1><p className="muted">Malý krok k tomu, aby Boží slovo zůstalo v srdci.</p></div><Link className="action outline intro-action" to="/verze?novy=1"><Plus size={18}/> Přidat verš</Link></div>
+    <div className="home-grid"><div className="home-main">
+      <section className="hero"><div className="hero-copy"><span className="hero-tag"><Sparkles size={15}/> {next ? 'NA ŘADĚ JE PROCVIČOVÁNÍ' : 'ZAČNĚTE SVOU CESTU'}</span><h2>{next ? <>Verš za veršem,<br/>den za dnem.</> : <>Slovo, které<br/>zůstává.</>}</h2><p>{next ? <>Na zopakování doporučujeme <strong>{next.reference}</strong> · úroveň {mastery(next)}/5.</> : 'Vytvořte si vlastní sbírku biblických veršů a naučte se je zpaměti hravou formou.'}</p><Link className="action hero-action" to={next ? '/procvicovani?start=1' : '/verze?novy=1'}>{next ? <><Zap size={18}/> Začít procvičovat</> : <><Plus size={19}/> Přidat první verš</>}<ArrowRight size={17}/></Link></div><StudyArt className="hero-art"/></section>
+      <section className="panel library-preview"><div className="section-heading"><div className="flex gap-3 items-center"><span className="tile tone-purple"><BookOpen size={22}/></span><div><h2>Moje verše</h2><p className="muted text-sm">Vaše osobní knihovna</p></div></div><Link className="text-link inline-flex items-center gap-1" to="/verze">Otevřít <ChevronRight size={17}/></Link></div>
+      {!data.verses.length ? <div className="library-empty"><BookOpen size={27}/><div><strong>Zatím tu nejsou žádné verše</strong><p>Přidejte si verš, který vás oslovil, a udělejte první krok.</p></div><Link to="/verze?novy=1" className="small-add" aria-label="Přidat verš"><Plus size={20}/></Link></div> : data.verses.slice(-2).reverse().map(v => <Link key={v.id} to={`/verze?detail=${encodeURIComponent(v.id)}`} className="mini-verse"><BookOpen size={19}/><div className="min-w-0 flex-1"><strong>{v.reference}</strong><p className="muted truncate text-sm">{v.text}</p></div><span className="pill tone-purple">{mastery(v)}/5</span><ChevronRight size={17}/></Link>)}</section>
+      <section className="modes-preview"><div className="section-heading mb-3"><div><h2>Jak chcete procvičovat?</h2><p className="muted text-sm">Čtyři způsoby, jak dostat verše do paměti.</p></div></div><div className="mode-mini-grid">{modes.map((mode,i) => { const Icon = modeIcons[i]; return <Link key={mode} className="panel mode-mini" to={`/procvicovani?rezim=${mode}`}><span className={`tile tone-${['purple','blue','orange','green'][i]}`}><Icon size={21}/></span><span>{modeNames[mode]}</span><ChevronRight className="ml-auto muted" size={15}/></Link>; })}</div></section>
+    </div><aside className="home-aside">
+      <section className="panel side-panel"><div className="section-heading"><span className="tile tone-green"><Target size={23}/></span><span className="pill tone-green">{goalPct}%</span></div><h2>Denní cíl</h2><p className="muted text-sm">{goalPct === 100 ? 'Dnes máte splněno. Skvělá práce!' : 'Každý pokrok se počítá!'}</p><div className="progress-track mt-4" role="progressbar" aria-label="Denní cíl" aria-valuenow={goalPct} aria-valuemin={0} aria-valuemax={100}><span style={{width: `${goalPct}%`}}/></div><div className="mt-2 flex justify-between text-xs font-bold"><span>{stats.todayXp} XP</span><span className="muted">z {data.settings.goal} XP</span></div></section>
+      <section className="panel side-panel"><div className="section-heading"><span className="tile tone-orange"><Flame size={23} fill="currentColor"/></span><span className="pill tone-orange">{stats.streak} dní</span></div><h2>Denní série</h2><p className="muted text-sm">Nejdelší série: <strong>{stats.best} dní</strong></p><div className="week-grid">{Array.from({length: 7}, (_, i) => { const d = i === 6 ? stats.today : previousDay(stats.today, 6-i); const active = stats.days[d]?.exercises; return <div key={d} title={dateLabel(d)}><span className={active ? 'day-active' : i === 6 ? 'day-today' : ''}>{active ? <Check size={14}/> : '·'}</span><small>{new Date(`${d}T12:00:00`).toLocaleDateString('cs', {weekday: 'short'}).slice(0, 2)}</small></div>; })}</div></section>
+      <section className="panel side-panel mastered-panel"><span className="tile tone-purple"><Trophy size={23}/></span><div><h2>{stats.learned} <span>naučených veršů</span></h2><p className="muted text-sm">Z {data.verses.length} ve vaší knihovně</p></div></section>
+      <section className="panel side-panel"><div className="section-heading"><h2>Poslední aktivita</h2><Link to="/statistiky" className="icon-button" aria-label="Otevřít statistiky"><ArrowDownRight size={18}/></Link></div>{activity.length ? activity.map(([d,a]) => <div className="activity-row" key={d}><Clock3 size={16}/><span>{d === stats.today ? 'Dnes' : dateLabel(d)} · {a.exercises} úl.</span><strong>+{a.xp} XP</strong></div>) : <p className="muted text-sm mt-2">Po první lekci tu uvidíte svůj pokrok.</p>}</section>
+    </aside></div>
+  </div>;
+}
