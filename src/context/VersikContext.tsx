@@ -25,6 +25,7 @@ import {
 import { acquireInitialSyncLock, resumeInitialSyncLock, transferInitialSyncSnapshot, completeInitialSync } from "@/services/supabaseSync";
 import { createAccountNamespace, resolveAccountIdentity, type AccountNamespace, type AccountOwner, isSameAccountOwner } from "@/services/accountIdentity";
 import { adoptPendingRegistration } from "@/services/registration";
+import { loadCloudAccount } from "@/services/cloudHydration";
 import { classifyIdentityEvent } from "@/services/identityLifecycle";
 import type { AuthEventName } from "@/types/identity";
 
@@ -47,6 +48,7 @@ export interface VersikContextValue {
   authLoading: boolean;
   isSupabaseConfigured: boolean;
   signOut: () => Promise<void>;
+  refreshCloudData: () => Promise<void>;
   // Verse management
   addVerse: (input: NewVerseInput) => Verse | null;
   updateVerse: (id: string, updates: Partial<Verse>) => void;
@@ -335,7 +337,11 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             anonymousNamespace.initialSyncKey,
             resolution.namespace.initialSyncKey
           );
+          setAuthLoading(true);
           await ensureAndLoadProfileRef.current(resolvedSession);
+          if (isMounted && sequence === authEventSequenceRef.current && transitionEpoch === identityEpochRef.current) {
+            setAuthLoading(false);
+          }
         }
       } catch {
         if (isMounted && sequence === authEventSequenceRef.current && transitionEpoch === identityEpochRef.current) blockIdentity();
@@ -396,37 +402,80 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     map.set(operationKey, promise);
 
+    const applyInitialSyncSnapshot = async (intent: InitialSyncIntent): Promise<boolean> => {
+      if (!intent.snapshot || !isOperationContextActive(context)) return false;
+      const nextState: VersikState = {
+        profile: intent.snapshot.profile,
+        verses: intent.snapshot.verses,
+        outbox: stateRef.current.outbox,
+        version: 3,
+      };
+      isHydratingRef.current = true;
+      const saveResult = await saveLocalStateSafe(nextState, context.persistenceSession);
+      if (!isOperationContextActive(context)) {
+        isHydratingRef.current = false;
+        return false;
+      }
+      if (saveResult.status !== "success") {
+        isHydratingRef.current = false;
+        return false;
+      }
+      stateRef.current = nextState;
+      setState(nextState);
+      initialSanitizedJsonRef.current = JSON.stringify(nextState);
+      isHydratingRef.current = false;
+      return true;
+    };
+
     (async () => {
       try {
         setSyncStatus("syncing");
+        isHydratingRef.current = true;
 
-        const { data: existingProfile, error: fetchError } = await supabase
-          .from("profiles")
-          .select("*")
-          .eq("id", authUser.id)
-          .maybeSingle();
-
+        const cloudResult = await loadCloudAccount(authUser.id);
         if (!isOperationContextActive(context)) {
+          isHydratingRef.current = false;
           resolvePromise();
           return;
         }
 
-        if (fetchError) {
-          console.error("Error fetching profile from Supabase:", fetchError.message);
+        if (cloudResult.status === "error") {
+          console.error("Cloud hydration failed:", cloudResult.message);
+          isHydratingRef.current = false;
           setSyncStatus("error");
           resolvePromise();
           return;
         }
 
-        if (!existingProfile) {
-          console.error("Error: Cloud profile missing for authenticated user. Automatic creation from local state is forbidden.");
+        const hydratedState: VersikState = {
+          profile: cloudResult.profile,
+          verses: cloudResult.verses,
+          outbox: stateRef.current.outbox,
+          version: 3,
+        };
+        const savedHydratedState = await saveLocalStateSafe(hydratedState, context.persistenceSession);
+        if (!isOperationContextActive(context)) {
+          isHydratingRef.current = false;
+          resolvePromise();
+          return;
+        }
+        if (savedHydratedState.status !== "success") {
+          isHydratingRef.current = false;
           setSyncStatus("error");
+          resolvePromise();
+          return;
+        }
+
+        stateRef.current = hydratedState;
+        setState(hydratedState);
+        initialSanitizedJsonRef.current = JSON.stringify(hydratedState);
+        isHydratingRef.current = false;
+
+        const intent = loadInitialSyncIntent(context.namespace.initialSyncKey);
+        
+        if (!intent) {
+          setSyncStatus("synced");
         } else {
-          const intent = loadInitialSyncIntent(context.namespace.initialSyncKey);
-          
-          if (!intent) {
-            setSyncStatus("local");
-          } else {
             // Validate intent and snapshot structure
             let isValidIntent = true;
             try {
@@ -498,7 +547,8 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                       areBatchesEqual(completedIntent.snapshot.batches, completedIntent.batches);
 
                     if (isCompletedValid) {
-                      setSyncStatus("synced");
+                      const snapshotApplied = await applyInitialSyncSnapshot(completedIntent!);
+                      setSyncStatus(snapshotApplied ? "synced" : "error");
                     } else {
                       setSyncStatus("error");
                     }
@@ -616,7 +666,8 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                               areBatchesEqual(completedIntent.snapshot.batches, completedIntent.batches);
 
                             if (isCompletedValid) {
-                              setSyncStatus("synced");
+                              const snapshotApplied = await applyInitialSyncSnapshot(completedIntent!);
+                              setSyncStatus(snapshotApplied ? "synced" : "error");
                             } else {
                               setSyncStatus("error");
                             }
@@ -702,7 +753,8 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                           completedIntent.fencingToken === fencingToken &&
                           completedIntent.status === "completed"
                         ) {
-                          setSyncStatus("synced");
+                          const snapshotApplied = await applyInitialSyncSnapshot(completedIntent);
+                          setSyncStatus(snapshotApplied ? "synced" : "error");
                         } else {
                           setSyncStatus("error");
                         }
@@ -717,9 +769,9 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               setSyncStatus("syncing");
             }
           }
-        }
         resolvePromise();
       } catch (err) {
+        isHydratingRef.current = false;
         if (isOperationContextActive(context)) {
           console.error("Profile sync exception:", err);
           setSyncStatus("error");
@@ -1562,6 +1614,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       authLoading,
       isSupabaseConfigured,
       signOut,
+      refreshCloudData: refreshProfile,
       addVerse,
       updateVerse,
       deleteVerse,
@@ -1589,6 +1642,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       user,
       authLoading,
       signOut,
+      refreshProfile,
       addVerse,
       updateVerse,
       deleteVerse,

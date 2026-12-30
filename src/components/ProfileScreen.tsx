@@ -73,7 +73,7 @@ function getErrorMessage(error: unknown, fallback: string): string {
 }
 
 export function ProfileScreen() {
-  const { user, accountNamespace, authLoading, signOut, profile, verses, exportJsonBackup, restoreFromJson, syncStatus, prepareInitialSyncSnapshot } = useVersik();
+  const { user, accountNamespace, authLoading, signOut, profile, verses, exportJsonBackup, restoreFromJson, syncStatus, prepareInitialSyncSnapshot, refreshCloudData } = useVersik();
 
   const localVersesDiagnostic = (() => {
     const seenIds = new Set<string>();
@@ -789,16 +789,26 @@ export function ProfileScreen() {
               </div>
             </CardHeader>
             <CardContent className="p-6 pt-2 space-y-5">
-              <Button
-                type="button"
-                onClick={handleLoadCloudData}
-                disabled={cloudDiagnosticStep !== "idle" && cloudDiagnosticStep !== "done" && cloudDiagnosticStep !== "error"}
-                className="w-full h-11 rounded-2xl bg-violet-600 hover:bg-violet-700 text-white font-bold"
-              >
-                {cloudDiagnosticStep !== "idle" && cloudDiagnosticStep !== "done" && cloudDiagnosticStep !== "error"
-                  ? "Načítám cloudová data…"
-                  : "Načíst cloudová data"}
-              </Button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Button
+                  type="button"
+                  onClick={refreshCloudData}
+                  disabled={syncStatus === "syncing"}
+                  className="w-full h-11 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                >
+                  {syncStatus === "syncing" ? "Obnovuji stav…" : "Obnovit stav aplikace"}
+                </Button>
+                <Button
+                  type="button"
+                  onClick={handleLoadCloudData}
+                  disabled={cloudDiagnosticStep !== "idle" && cloudDiagnosticStep !== "done" && cloudDiagnosticStep !== "error"}
+                  className="w-full h-11 rounded-2xl bg-violet-600 hover:bg-violet-700 text-white font-bold"
+                >
+                  {cloudDiagnosticStep !== "idle" && cloudDiagnosticStep !== "done" && cloudDiagnosticStep !== "error"
+                    ? "Načítám cloudová data…"
+                    : "Načíst diagnostiku"}
+                </Button>
+              </div>
 
               {cloudDiagnosticStep !== "idle" && (
                 <div className="rounded-2xl border border-violet-100 bg-white/80 px-4 py-3 text-sm text-slate-700">
