@@ -31,6 +31,21 @@ describe('pokrok a synchronizace', () => {
     const edit = eventSchema.parse({ ...answer(2,0), kind:'save', payload:{verses:[verse],onlyExisting:true} });
     expect(project({...emptySnapshot(),verses:[verse]},[edit,del]).verses).toEqual([]);
   });
+  it('dá jedno srdíčko za každých pět správných odpovědí a resetuje postup na maximu', () => {
+    const answers = Array.from({length: 15}, (_, i) => answer(i + 1, 100, `2026-09-15T10:${String(i).padStart(2, '0')}:00Z`));
+    const state = project({...emptySnapshot(), verses:[verse], prior:{...emptySnapshot().prior, hearts:2}}, answers);
+    const result = metrics(state, Date.parse('2026-09-15T11:00:00Z'));
+    expect(result.hearts).toBe(5);
+    expect(result.heartProgress).toBe(0);
+  });
+  it('špatná odpověď nemaže postup k odměně a odebere srdíčko bez XP změny', () => {
+    const base = {...emptySnapshot(), verses:[verse], prior:{...emptySnapshot().prior, hearts:2, heartPracticeCorrect:3}};
+    const state = project(base, [answer(1, 0)]);
+    const result = metrics(state, Date.parse(at));
+    expect(result.hearts).toBe(1);
+    expect(result.heartProgress).toBe(3);
+    expect(result.xp).toBe(0);
+  });
 });
 
 describe('procvičování', () => {

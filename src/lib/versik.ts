@@ -12,9 +12,9 @@ export const verseSchema = z.object({ id: key, reference: z.string().trim().min(
 export type Verse = z.infer<typeof verseSchema>;
 export const settingsSchema = z.object({ name: z.string().trim().max(48), sound: z.boolean(), motion: z.boolean(), theme: z.enum(['light', 'dark', 'system']), goal: z.number().int().min(10).max(100) });
 export const defaultSettings = { name: '', sound: false, motion: true, theme: 'system', goal: 30 } as const;
-const answerSchema = z.object({ verseId: key, mode: z.enum(modes), score: z.number().int().min(0).max(100), day, lesson: key });
+const answerSchema = z.object({ verseId: key, mode: z.enum(modes), score: z.number().int().min(0).max(100), day, lesson: key, freePractice: z.boolean().optional() });
 const totals = z.object({ xp: count, correct: count, mistakes: count, exercises: count });
-export const snapshotSchema = z.object({ verses: z.array(verseSchema), settings: settingsSchema, answers: z.array(answerSchema.extend({ id: key, at: stamp })), prior: z.object({ xp: count, best: count, hearts: z.number().int().min(0).max(5), refill: stamp.nullable(), days: z.record(day, totals), modes: z.record(z.enum(modes), count) }) });
+export const snapshotSchema = z.object({ verses: z.array(verseSchema), settings: settingsSchema, answers: z.array(answerSchema.extend({ id: key, at: stamp })), prior: z.object({ xp: count, best: count, hearts: z.number().int().min(0).max(5), refill: stamp.nullable(), heartPracticeCorrect: z.number().int().min(0).max(4).default(0), days: z.record(day, totals), modes: z.record(z.enum(modes), count) }) });
 export type Snapshot = z.infer<typeof snapshotSchema>;
 const eventBase = z.object({ id: z.string().uuid(), occurred_at: stamp });
 export const eventSchema = z.discriminatedUnion('kind', [
@@ -26,7 +26,7 @@ export const eventSchema = z.discriminatedUnion('kind', [
 ]);
 export type Event = z.infer<typeof eventSchema>;
 export type Change = Event extends infer E ? E extends Event ? Omit<E, 'id' | 'occurred_at'> : never : never;
-export const emptySnapshot = (): Snapshot => ({ verses: [], answers: [], settings: { ...defaultSettings }, prior: { xp: 0, best: 0, hearts: 5, refill: null, days: {}, modes: {} } });
+export const emptySnapshot = (): Snapshot => ({ verses: [], answers: [], settings: { ...defaultSettings }, prior: { xp: 0, best: 0, hearts: 5, refill: null, heartPracticeCorrect: 0, days: {}, modes: {} } });
 export function project(base: Snapshot, events: Event[]): Snapshot {
   let { verses, answers, settings, prior } = base;
   let library = new Map(verses.map(v => [v.id, v]));
@@ -64,12 +64,13 @@ const interval = 30 * 60 * 1000;
 export function metrics(s: Snapshot, now: number) {
   const days = Object.fromEntries(Object.entries(s.prior.days).map(([k, v]) => [k, { ...v }]));
   const byMode = Object.fromEntries(modes.map(m => [m, { total: 0, correct: 0 }])) as Record<Mode, {total: number; correct: number}>;
-  let xp = s.prior.xp, hearts = s.prior.hearts, next = s.prior.refill ? Date.parse(s.prior.refill) + interval : 0;
-  const refill = (time: number) => { if (next && time >= next) { const n = 1 + Math.floor((time - next) / interval); hearts = Math.min(5, hearts + n); next = hearts === 5 ? 0 : next + interval * n; } };
+  let xp = s.prior.xp, hearts = s.prior.hearts, heartProgress = s.prior.heartPracticeCorrect ?? 0, next = s.prior.refill ? Date.parse(s.prior.refill) + interval : 0;
+  const refill = (time: number) => { if (next && time >= next) { const n = 1 + Math.floor((time - next) / interval); hearts = Math.min(5, hearts + n); next = hearts === 5 ? 0 : next + interval * n; if (hearts === 5) heartProgress = 0; } };
   for (const a of [...s.answers].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))) {
     const t = Date.parse(a.at), good = a.score === 100;
     refill(t);
-    if (!good && hearts) { hearts--; if (!next) next = t + interval; }
+    if (!good && hearts && !a.freePractice) { hearts--; if (!next) next = t + interval; }
+    if (good && hearts < 5) { heartProgress++; if (heartProgress >= 5) { hearts++; heartProgress = 0; if (hearts === 5) next = 0; } }
     xp += good ? 10 : 0;
     const d = days[a.day] ??= { xp: 0, exercises: 0, correct: 0, mistakes: 0 };
     d.exercises++; d.xp += good ? 10 : 0; d.correct += Number(good); d.mistakes += Number(!good);
@@ -82,7 +83,7 @@ export function metrics(s: Snapshot, now: number) {
   for (const d of active) { run = last === previousDay(d) ? run + 1 : 1; best = Math.max(best, run); last = d; }
   const streak = last === today || last === previousDay(today) ? run : 0;
   const total = Object.values(days).reduce((r, d) => ({ exercises: r.exercises + d.exercises, correct: r.correct + d.correct, mistakes: r.mistakes + d.mistakes }), { exercises: 0, correct: 0, mistakes: 0 });
-  return { xp, days, today, todayXp: days[today]?.xp ?? 0, hearts, next, best, streak, byMode, ...total, learned: s.verses.filter(v => mastery(v) === 5).length };
+  return { xp, days, today, todayXp: days[today]?.xp ?? 0, hearts, next, heartProgress, heartProgressTarget: 5, best, streak, byMode, ...total, learned: s.verses.filter(v => mastery(v) === 5).length };
 }
 
 export function recommendations(verses: Verse[], now = Date.now()) {
