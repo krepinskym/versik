@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { emptySnapshot, eventSchema, mastery, metrics, project, type Event, type Verse } from '../src/lib/versik';
-import { lessonTasks, makeTask, normalize, recallScore } from '../src/lib/exercises';
+import { lessonTasks, makeTask, normalize, recallScore, vanishingSteps } from '../src/lib/exercises';
 import { backupExport, csvExport, jsonExport, readTransfer } from '../src/lib/transfer';
 
 const at = '2026-09-15T10:00:00.000Z';
@@ -55,6 +55,14 @@ describe('procvičování', () => {
     const correct = task.blankOptions.filter(w => normalize(w) === 'pokoj');
     expect(correct).toHaveLength(task.gaps.length);
     expect(task.blankOptions.length - correct.length).toBe(4);
+  });
+  it('v mizícím verši postupně skryje přibližně pětinu slov, až zmizí celý text', () => {
+    expect(vanishingSteps(10)).toEqual([0,2,4,6,8,10]);
+    expect(vanishingSteps(7)).toEqual([0,1,3,4,6,7]);
+  });
+  it('u krátkých veršů neopakuje shodné kroky', () => {
+    expect(vanishingSteps(1)).toEqual([0,1]);
+    expect(vanishingSteps(3)).toEqual([0,1,2,3]);
   });
   it('toleruje velikost písmen a interpunkci, odhalí změněné pořadí a vrací částečné skóre', () => {
     expect(recallScore(verse.text,'JEDNO slovo následuje druhé!')).toBe(100);

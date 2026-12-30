@@ -7,6 +7,9 @@ export function shuffle<T>(items: T[]) {
   for (let i = result.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [result[i], result[j]] = [result[j], result[i]]; }
   return result;
 }
+export function vanishingSteps(wordCount: number) {
+  return [...new Set(Array.from({length: 6}, (_, step) => Math.round(wordCount * step / 5)))];
+}
 export function recallScore(expected: string, input: string) {
   const a = normalize(expected).split(' ').filter(Boolean), b = normalize(input).split(' ').filter(Boolean);
   if (!a.length && !b.length) return normalize(expected) === normalize(input) && input.trim() ? 100 : 0;

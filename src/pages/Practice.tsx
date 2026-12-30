@@ -3,11 +3,12 @@ import { ArrowRight, BookOpen, Check, CircleHelp, Layers3, PencilLine, Plus, Rot
 import { Link, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { answerDay, useStudy } from '@/context/StudyContext';
-import { blankKey, blankWord, lessonTasks, makeTask, recallScore, words, type Task } from '@/lib/exercises';
-import { mastery, modeNames, modes, type Mode } from '@/lib/versik';
+import { VanishingExercise } from '@/components/VanishingExercise';
+import { blankKey, blankWord, lessonTasks, makeTask, words, type Task } from '@/lib/exercises';
+import { modeNames, modes, type Mode } from '@/lib/versik';
 
 const icons = [Layers3, PencilLine, CircleHelp, Sparkles];
-const hints = ['Přesuňte slova do správného pořadí a složte verš.', 'Vyberte chybějící slova z nabídky pod veršem.', 'Poznejte správné pokračování nebo biblický odkaz.', 'Přečtěte si verš, než jeho slova postupně zmizí.'];
+const hints = ['Přesuňte slova do správného pořadí a složte verš.', 'Vyberte chybějící slova z nabídky pod veršem.', 'Poznejte správné pokračování nebo biblický odkaz.', 'Postupně skrývejte slova a říkejte verš vlastním tempem.'];
 type Lesson = { id: string; tasks: Task[]; index: number; results: number[] };
 export function Practice() {
   const [params] = useSearchParams();
@@ -49,28 +50,19 @@ function Exercise({task, step, total, result, onAnswer, onNext}: { task: Task; s
   const [gaps, setGaps] = useState<Partial<Record<number,number>>>({});
   const [focusedGap, setFocusedGap] = useState<number>();
   const [option, setOption] = useState<string>();
-  const [input, setInput] = useState('');
-  const [phase, setPhase] = useState(0);
   const feedback = useRef<HTMLDivElement>(null);
-  const level = mastery(task.verse);
-  useEffect(() => {
-    if (task.mode !== 'vanishing' || phase === 0 || phase >= 4) return;
-    const id = setTimeout(() => setPhase(p => Math.min(4,p+1)), Math.max(2600, Math.min(11000, list.length * (500 - level * 55))));
-    return () => clearTimeout(id);
-  }, [task.mode, phase, list.length, level]);
   useEffect(() => { if (result !== undefined) feedback.current?.focus(); }, [result]);
   const locked = result !== undefined;
   const right = result === 100;
   const activeGap = focusedGap ?? task.gaps.find(i => gaps[i] === undefined);
   const usedOptions = new Set(Object.values(gaps));
-  const isReady = task.mode === 'order' ? selected.length === list.length : task.mode === 'blanks' ? activeGap === undefined : task.mode === 'quiz' ? Boolean(option) : phase >= 4 && Boolean(input.trim());
-  const title = task.mode === 'order' ? 'Poskládejte verš' : task.mode === 'blanks' ? 'Doplňte chybějící slova' : task.mode === 'quiz' ? task.prompt : phase < 4 ? 'Zapamatujte si verš' : 'Napište verš zpaměti';
+  const isReady = task.mode === 'order' ? selected.length === list.length : task.mode === 'blanks' ? activeGap === undefined : task.mode === 'quiz' ? Boolean(option) : false;
+  const title = task.mode === 'order' ? 'Poskládejte verš' : task.mode === 'blanks' ? 'Doplňte chybějící slova' : task.mode === 'quiz' ? task.prompt : 'Zapamatujte si verš';
   return <form className="panel exercise" onSubmit={e => {
     e.preventDefault(); if (locked || !isReady) return;
     if (task.mode === 'order') onAnswer(selected.every((n,i) => list[n] === list[i]) ? 100 : 0);
     else if (task.mode === 'blanks') onAnswer(task.gaps.every(i => blankKey(task.blankOptions[gaps[i]!]) === blankKey(blankWord(list[i]))) ? 100 : 0);
     else if (task.mode === 'quiz') onAnswer(option === task.solution ? 100 : 0);
-    else onAnswer(recallScore(task.verse.text, input));
   }}><div className="section-heading mb-4"><span className="pill tone-purple">{modeNames[task.mode]}</span><span className="muted text-sm font-bold">Úloha {step} z {total}</span></div><h1 className="page-title">{title}</h1>
     {!(task.mode === 'quiz' && task.prompt.startsWith('Ke kterému')) && <p className="muted mb-5">{task.verse.reference} · {task.verse.translation}</p>}
     {task.mode === 'order' && <><div className="word-board" aria-label="Sestavený verš">{selected.length ? selected.map(n => <button type="button" className="word selected" key={n} disabled={locked} onClick={() => setSelected(s => s.filter(x => x !== n))} aria-label={`Vrátit slovo ${list[n]}`}>{list[n]}</button>) : <p className="muted">Klepněte postupně na slova dole.</p>}</div><div className="word-bank">{task.bank.map(n => <button type="button" className="word" key={n} disabled={locked || selected.includes(n)} onClick={() => setSelected(s => [...s,n])}>{list[n]}</button>)}</div>{selected.length > 0 && !locked && <button className="text-link inline-flex gap-2 mt-3" type="button" onClick={() => setSelected([])}><RotateCcw size={17}/> Začít znovu</button>}</>}
@@ -105,8 +97,8 @@ function Exercise({task, step, total, result, onAnswer, onNext}: { task: Task; s
       </div>
     </>}
     {task.mode === 'quiz' && <><blockquote className="verse-quote mb-5">{task.prompt.startsWith('Ke kterému') ? task.verse.text : list.length > 1 ? `${list.slice(0, Math.floor(list.length/2)).join(' ')} …` : '…'}</blockquote><div className="quiz-options">{task.options.map((o,i) => <button type="button" className={`quiz-option ${option === o ? 'chosen' : ''}`} key={o} disabled={locked} aria-pressed={option === o} onClick={() => setOption(o)}><span>{String.fromCharCode(65+i)}</span>{o}</button>)}</div></>}
-    {task.mode === 'vanishing' && (phase < 4 ? <><p className="muted mb-3">{phase === 0 ? 'Přečtěte si verš. Až budete připraveni, spusťte mizení slov.' : 'Slova postupně mizí. Zkuste si je vybavit.'}</p><blockquote className="verse-quote vanishing">{list.map((w,i) => <span key={i} className={task.bank.slice(0, Math.ceil(list.length * phase / 4)).includes(i) && phase > 0 ? 'hidden-word' : ''}>{w}</span>)}</blockquote><button className="action outline mt-3" type="button" onClick={() => setPhase(p => p === 0 ? 1 : 4)}>{phase === 0 ? 'Spustit mizení' : 'Začít psát'}</button></> : <label className="block">Váš verš<textarea className="field mt-2" rows={5} maxLength={6500} value={input} disabled={locked} onChange={e => setInput(e.target.value)} placeholder="Napište, co si vybavujete…"/></label>)}
-    {locked ? <div ref={feedback} tabIndex={-1} className={`feedback ${right ? 'tone-green' : 'tone-orange'}`} aria-live="polite"><div><strong className="inline-flex items-center gap-2">{right ? <Check size={20}/> : <Sparkles size={20}/>} {right ? 'Výborně!' : 'Nevadí, příště to půjde lépe.'}</strong>{task.mode === 'vanishing' && <p>Skóre zapamatování: {result} %</p>}{!right && <p className="break-words"><strong>Správně:</strong> {task.mode === 'quiz' ? task.solution : task.verse.text}</p>}{right && <span className="xp-pop">+10 XP</span>}</div><button type="button" className="action primary shrink-0" onClick={onNext}>Pokračovat <ArrowRight size={17}/></button></div> : <div className="mt-6 flex justify-end"><button className="action primary" disabled={!isReady}>Zkontrolovat <Check size={18}/></button></div>}
+    {task.mode === 'vanishing' && <VanishingExercise task={task} result={result} onAnswer={onAnswer}/>}
+    {locked ? <div ref={feedback} tabIndex={-1} className={`feedback ${right ? 'tone-green' : 'tone-orange'}`} aria-live="polite"><div><strong className="inline-flex items-center gap-2">{right ? <Check size={20}/> : <Sparkles size={20}/>} {right ? 'Výborně!' : 'Nevadí, příště to půjde lépe.'}</strong>{!right && <p className="break-words"><strong>Správně:</strong> {task.mode === 'quiz' ? task.solution : task.verse.text}</p>}{right && <span className="xp-pop">+10 XP</span>}</div><button type="button" className="action primary shrink-0" onClick={onNext}>Pokračovat <ArrowRight size={17}/></button></div> : task.mode !== 'vanishing' && <div className="mt-6 flex justify-end"><button className="action primary" disabled={!isReady}>Zkontrolovat <Check size={18}/></button></div>}
   </form>;
 }
 function playSound(good: boolean) {
