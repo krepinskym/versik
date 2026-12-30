@@ -41,6 +41,21 @@ describe('procvičování', () => {
     expect(quiz.options).toContain(quiz.solution);
     expect(new Set(quiz.options.map(normalize)).size).toBe(quiz.options.length);
   });
+  it('nabídne slova navíc i u jediného krátkého verše', () => {
+    const v = {...verse, text:'Naděje!'};
+    const task = makeTask(v,'blanks',[v]);
+    expect(task.gaps).toEqual([0]);
+    expect(task.blankOptions).toContain('Naděje');
+    expect(task.blankOptions).toHaveLength(3);
+    expect(new Set(task.blankOptions.map(normalize)).size).toBe(3);
+  });
+  it('nabídne samostatnou volbu pro každý výskyt opakovaného slova', () => {
+    const v = {...verse, text:'Pokoj pokoj pokoj pokoj.', correctCount:10};
+    const task = makeTask(v,'blanks',[v]);
+    const correct = task.blankOptions.filter(w => normalize(w) === 'pokoj');
+    expect(correct).toHaveLength(task.gaps.length);
+    expect(task.blankOptions.length - correct.length).toBe(4);
+  });
   it('toleruje velikost písmen a interpunkci, odhalí změněné pořadí a vrací částečné skóre', () => {
     expect(recallScore(verse.text,'JEDNO slovo následuje druhé!')).toBe(100);
     expect(recallScore(verse.text,'Jedno následuje slovo druhé')).toBeLessThan(100);

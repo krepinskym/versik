@@ -15,7 +15,11 @@ export function recallScore(expected: string, input: string) {
   const distance = row[b.length];
   return distance === 0 ? 100 : Math.min(99, Math.max(0, Math.round(100 * (1 - distance / Math.max(a.length, b.length)))));
 }
-export type Task = { id: string; verse: Verse; mode: Mode; bank: number[]; gaps: number[]; options: string[]; prompt: string; solution: string; retry?: boolean };
+export const blankWord = (word: string) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}\p{M}]+$/gu, '') || word;
+export const blankKey = (word: string) => normalize(word) || word;
+const spareWords = ['radost', 'pokoj', 'naděje', 'víra', 'milost', 'světlo', 'cesta', 'srdce', 'pravda', 'píseň', 'slovo', 'země', 'noc', 'dnes', 'ráno', 'hlas'];
+
+export type Task = { id: string; verse: Verse; mode: Mode; bank: number[]; gaps: number[]; blankOptions: string[]; options: string[]; prompt: string; solution: string; retry?: boolean };
 export function makeTask(v: Verse, mode: Mode, library: Verse[]): Task {
   const list = words(v.text), level = mastery(v), natural = list.map((_, i) => i);
   let bank = shuffle(natural);
@@ -23,6 +27,27 @@ export function makeTask(v: Verse, mode: Mode, library: Verse[]): Task {
   const missing = Math.max(1, Math.ceil(list.length * [0.15, 0.24, 0.36, 0.48, 0.6][level - 1]));
   const start = Math.floor(Math.random() * (list.length - missing + 1));
   const gaps = (level >= 4 ? natural.slice(start, start + missing) : shuffle(natural).slice(0, missing)).sort((a,b) => a-b);
+  let blankOptions: string[] = [];
+  if (mode === 'blanks') {
+    const correct = gaps.map(i => blankWord(list[i]));
+    const used = new Set(correct.map(blankKey));
+    const extras: string[] = [];
+    const limit = level < 3 ? 2 : level === 3 ? 3 : 4;
+    const nearby = shuffle(library.filter(x => x.id !== v.id)).slice(0, 8).flatMap(x => words(x.text));
+    const add = (token: string) => {
+      const candidate = blankWord(token);
+      const key = normalize(candidate);
+      if (!key || used.has(key)) return;
+      used.add(key);
+      extras.push(candidate);
+    };
+    for (const candidate of [...shuffle([...list, ...nearby]), ...shuffle(spareWords)]) {
+      add(candidate);
+      if (extras.length === limit) break;
+    }
+    for (let n = 1; extras.length < limit; n++) add(String(n));
+    blankOptions = shuffle([...correct, ...extras]);
+  }
   const split = Math.max(0, Math.floor(list.length / 2));
   let solution = v.reference;
   let prompt = 'Ke kterému odkazu patří tento verš?';
@@ -35,7 +60,7 @@ export function makeTask(v: Verse, mode: Mode, library: Verse[]): Task {
   }
   const unique = new Map([[normalize(solution), solution]]);
   for (const option of shuffle(distractors)) if (option && !unique.has(normalize(option)) && unique.size < 4) unique.set(normalize(option), option);
-  return { id: crypto.randomUUID(), verse: v, mode, bank, gaps, prompt, solution, options: shuffle([...unique.values()]) };
+  return { id: crypto.randomUUID(), verse: v, mode, bank, gaps, blankOptions, prompt, solution, options: shuffle([...unique.values()]) };
 }
 export function lessonTasks(library: Verse[], mode?: Mode, target?: string) {
   const pool = recommendations(target ? library.filter(v => v.id === target) : library).slice(0, 5);
