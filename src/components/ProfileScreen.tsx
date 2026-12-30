@@ -2,6 +2,7 @@ import React, { useState, useRef } from "react";
 import { useVersik } from "@/context/VersikContext";
 import { supabase } from "@/integrations/supabase/client";
 import { loadInitialSyncIntent, validateImportedJsonState } from "@/services/storage";
+import { clearPendingRegistration, hashInitialSyncSecret, RegistrationAttemptGate, savePendingRegistrationWithHash } from "@/services/registration";
 import { VersikState } from "@/types/versik";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -72,7 +73,7 @@ function getErrorMessage(error: unknown, fallback: string): string {
 }
 
 export function ProfileScreen() {
-  const { user, accountNamespace, authLoading, signOut, profile, verses, exportJsonBackup, restoreFromJson, syncStatus } = useVersik();
+  const { user, accountNamespace, authLoading, signOut, profile, verses, exportJsonBackup, restoreFromJson, syncStatus, prepareInitialSyncSnapshot } = useVersik();
 
   const localVersesDiagnostic = (() => {
     const seenIds = new Set<string>();
@@ -287,6 +288,7 @@ export function ProfileScreen() {
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const registrationAttemptGateRef = useRef(new RegistrationAttemptGate());
 
   // JSON Restore Preview state
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
@@ -493,26 +495,73 @@ export function ProfileScreen() {
       return;
     }
 
-    if (isSignUp) {
-      setErrorMessage("Registrace je dočasně zablokována, dokud nebude dokončen bezpečný přenos lokálního účtu.");
+    if (isSignUp && password !== confirmPassword) {
+      setErrorMessage("Hesla se neshodují.");
       return;
     }
 
+    if (!registrationAttemptGateRef.current.tryStart()) return;
     setLoading(true);
     try {
-      const { error } = await supabase.auth.signInWithPassword({
-        email: trimmedEmail,
-        password,
-      });
+      if (isSignUp) {
+        const snapshotResult = await prepareInitialSyncSnapshot();
+        if (snapshotResult.status !== "success") {
+          const messages: Record<string, string> = {
+            blocked: "Registraci nelze bezpečně připravit, protože probíhá změna účtu nebo ukládání dat.",
+            conflict: "Lokální data se mezitím změnila. Zkuste registraci znovu.",
+            no_web_locks: "Prohlížeč nepodporuje bezpečné zamykání potřebné pro registraci.",
+            stale: "Příprava registrace zastarala. Zkuste ji prosím znovu.",
+            state_changed: "Data se během přípravy změnila. Zkuste registraci znovu.",
+            error: "Lokální data se nepodařilo bezpečně připravit.",
+            snapshot_unavailable: "Synchronizační snapshot se nepodařilo připravit.",
+          };
+          setErrorMessage(messages[snapshotResult.status] ?? "Registraci se nepodařilo připravit.");
+          return;
+        }
 
-      if (error) {
-        setErrorMessage(translateAuthError(error.message));
+        const intentHash = await hashInitialSyncSecret(snapshotResult.intent.secret);
+        if (!intentHash || !(await savePendingRegistrationWithHash(trimmedEmail, snapshotResult.intent))) {
+          setErrorMessage("Synchronizační záměr se nepodařilo bezpečně připravit.");
+          return;
+        }
+
+        const { data, error } = await supabase.auth.signUp({
+          email: trimmedEmail,
+          password,
+          options: {
+            data: {
+              initial_sync_intent_hash: intentHash,
+            },
+          },
+        });
+
+        if (error) {
+          const lower = error.message.toLowerCase();
+          if (lower.includes("already registered") || lower.includes("already exists")) {
+            clearPendingRegistration();
+          }
+          setErrorMessage(translateAuthError(error.message));
+        } else if (data.session) {
+          setInfoMessage("Účet byl vytvořen a lokální data se synchronizují do cloudu.");
+        } else {
+          setInfoMessage("Účet byl vytvořen. Potvrďte prosím e-mail; po potvrzení se lokální data bezpečně synchronizují.");
+        }
       } else {
-        setInfoMessage("Přihlášení proběhlo úspěšně!");
+        const { error } = await supabase.auth.signInWithPassword({
+          email: trimmedEmail,
+          password,
+        });
+
+        if (error) {
+          setErrorMessage(translateAuthError(error.message));
+        } else {
+          setInfoMessage("Přihlášení proběhlo úspěšně!");
+        }
       }
     } catch (err: unknown) {
-      setErrorMessage(translateAuthError(getErrorMessage(err, "Neočekávaná chyba při přihlášení.")));
+      setErrorMessage(translateAuthError(getErrorMessage(err, "Neočekávaná chyba při autentizaci.")));
     } finally {
+      registrationAttemptGateRef.current.finish();
       setLoading(false);
     }
   };

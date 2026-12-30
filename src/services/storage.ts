@@ -1185,6 +1185,59 @@ export async function createInitialSyncIntent(intentStorageKey: string): Promise
 }
 
 /**
+ * Copy an anonymous intent into the authenticated namespace without deleting or mutating the source.
+ */
+export async function adoptInitialSyncIntent(
+  intentStorageKey: string,
+  sourceIntent: InitialSyncIntent,
+  userId: string
+): Promise<InitialSyncIntent | null> {
+  const performAdoption = async (): Promise<InitialSyncIntent | null> => {
+    try {
+      if (typeof userId !== "string" || !UUID_REGEX.test(userId) || !sourceIntent.snapshot) {
+        return null;
+      }
+
+      const existing = loadInitialSyncIntent(intentStorageKey);
+      if (existing !== null) {
+        if (
+          existing.secret !== sourceIntent.secret ||
+          JSON.stringify(existing.snapshot) !== JSON.stringify(sourceIntent.snapshot)
+        ) {
+          return null;
+        }
+        return existing;
+      }
+
+      const adopted: InitialSyncIntent = {
+        ...sourceIntent,
+        userId,
+        fencingToken: null,
+        status: "pending",
+      };
+      localStorage.setItem(intentStorageKey, JSON.stringify(adopted));
+      return loadInitialSyncIntent(intentStorageKey);
+    } catch {
+      return null;
+    }
+  };
+
+  if (typeof navigator === "undefined" || !navigator.locks || typeof navigator.locks.request !== "function") {
+    return null;
+  }
+
+  try {
+    return await navigator.locks.request(
+      lockName("versik_intent_lock", intentStorageKey),
+      { mode: "exclusive" },
+      async () => performAdoption()
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Save Initial Sync Snapshot into existing InitialSyncIntent with Web Lock protection.
  */
 export async function saveInitialSyncSnapshot(intentStorageKey: string, state: VersikState): Promise<InitialSyncIntent | null> {

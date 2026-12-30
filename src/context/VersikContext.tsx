@@ -15,6 +15,7 @@ import {
   PersistenceSession,
   PersistenceSaveResult,
   saveInitialSyncSnapshot,
+  createInitialSyncIntent,
   InitialSyncIntent,
   loadInitialSyncIntent,
   saveInitialSyncLock,
@@ -22,7 +23,8 @@ import {
   runWithInitialSyncRestoreLock,
 } from "@/services/storage";
 import { acquireInitialSyncLock, resumeInitialSyncLock, transferInitialSyncSnapshot, completeInitialSync } from "@/services/supabaseSync";
-import { resolveAccountIdentity, type AccountNamespace, type AccountOwner, isSameAccountOwner } from "@/services/accountIdentity";
+import { createAccountNamespace, resolveAccountIdentity, type AccountNamespace, type AccountOwner, isSameAccountOwner } from "@/services/accountIdentity";
+import { adoptPendingRegistration } from "@/services/registration";
 import { classifyIdentityEvent } from "@/services/identityLifecycle";
 import type { AuthEventName } from "@/types/identity";
 
@@ -142,6 +144,7 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const saveDisabledRef = useRef(true);
   const isHydratingRef = useRef(false);
   const profileLoadingMapRef = useRef<Map<string, Promise<void>>>(new Map());
+  const ensureAndLoadProfileRef = useRef<(authUser: User) => Promise<void>>(() => Promise.resolve());
   const authUserIdRef = useRef<string | null>(null);
   const authEventSequenceRef = useRef(0);
   const identityEpochRef = useRef(0);
@@ -323,6 +326,17 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
         setUser(applied.user);
         authUserIdRef.current = resolution.owner.kind === "local_anonymous" ? null : resolution.owner.userId;
+
+        if (resolvedSession !== null && resolution.owner.kind === "authenticated") {
+          const anonymousNamespace = createAccountNamespace({ kind: "local_anonymous" });
+          await adoptPendingRegistration(
+            resolvedSession.email,
+            resolution.owner.userId,
+            anonymousNamespace.initialSyncKey,
+            resolution.namespace.initialSyncKey
+          );
+          await ensureAndLoadProfileRef.current(resolvedSession);
+        }
       } catch {
         if (isMounted && sequence === authEventSequenceRef.current && transitionEpoch === identityEpochRef.current) blockIdentity();
       }
@@ -633,30 +647,67 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     return;
                   }
 
-                  let isSuccess = false;
-                  if (savedIntent !== null && savedIntent.userId === authUser.id && savedIntent.fencingToken === fencingToken && savedIntent.status === "in_progress") {
-                    isSuccess = true;
+                  const verifiedIntent = savedIntent !== null &&
+                    savedIntent.userId === authUser.id &&
+                    savedIntent.fencingToken === fencingToken &&
+                    savedIntent.status === "in_progress" &&
+                    savedIntent.snapshot !== null &&
+                    savedIntent.expectedBatchCount === savedIntent.batches.length &&
+                    areBatchesEqual(savedIntent.snapshot.batches, savedIntent.batches)
+                    ? savedIntent
+                    : loadInitialSyncIntent(context.namespace.initialSyncKey);
+
+                  if (
+                    verifiedIntent === null ||
+                    verifiedIntent.userId !== authUser.id ||
+                    verifiedIntent.fencingToken !== fencingToken ||
+                    verifiedIntent.status !== "in_progress" ||
+                    verifiedIntent.snapshot === null ||
+                    verifiedIntent.expectedBatchCount !== verifiedIntent.batches.length ||
+                    !areBatchesEqual(verifiedIntent.snapshot.batches, verifiedIntent.batches)
+                  ) {
+                    setSyncStatus("error");
                   } else {
-                    const fallbackIntent = loadInitialSyncIntent(context.namespace.initialSyncKey);
+                    const transferSuccess = await transferInitialSyncSnapshot(fencingToken, verifiedIntent.snapshot);
                     if (!isOperationContextActive(context)) {
                       resolvePromise();
                       return;
                     }
-                    if (
-                      fallbackIntent !== null &&
-                      fallbackIntent.userId === authUser.id &&
-                      fallbackIntent.fencingToken === fencingToken &&
-                      fallbackIntent.status === "in_progress" &&
-                      fallbackIntent.snapshot !== null &&
-                      fallbackIntent.expectedBatchCount === fallbackIntent.batches.length &&
-                      areBatchesEqual(fallbackIntent.snapshot.batches, fallbackIntent.batches)
-                    ) {
-                      isSuccess = true;
-                    }
-                  }
 
-                  if (!isSuccess) {
-                    setSyncStatus("error");
+                    if (!transferSuccess) {
+                      setSyncStatus("error");
+                    } else {
+                      const completionSuccess = await completeInitialSync(fencingToken);
+                      if (!isOperationContextActive(context)) {
+                        resolvePromise();
+                        return;
+                      }
+
+                      if (!completionSuccess) {
+                        setSyncStatus("error");
+                      } else {
+                        const completedIntent = await markInitialSyncCompleted(
+                          context.namespace.initialSyncKey,
+                          authUser.id,
+                          fencingToken
+                        );
+                        if (!isOperationContextActive(context)) {
+                          resolvePromise();
+                          return;
+                        }
+
+                        if (
+                          completedIntent !== null &&
+                          completedIntent.userId === authUser.id &&
+                          completedIntent.fencingToken === fencingToken &&
+                          completedIntent.status === "completed"
+                        ) {
+                          setSyncStatus("synced");
+                        } else {
+                          setSyncStatus("error");
+                        }
+                      }
+                    }
                   }
                 } else {
                   // acquireInitialSyncLock returned null, do not change intent, lock may still be active up to 60s
@@ -683,6 +734,8 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     return promise;
   }
+
+  ensureAndLoadProfileRef.current = ensureAndLoadProfile;
 
   const refreshProfile = async () => {
     if (!user) return;
@@ -847,7 +900,18 @@ export const VersikProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return { status: "blocked" };
       }
 
-      const intent = await saveInitialSyncSnapshot(context.namespace.initialSyncKey, localResult.state);
+      let intent = loadInitialSyncIntent(context.namespace.initialSyncKey);
+      if (intent === null) {
+        intent = await createInitialSyncIntent(context.namespace.initialSyncKey);
+      }
+      if (!isOperationContextActive(context) || isHydratingRef.current) {
+        return { status: "blocked" };
+      }
+      if (intent === null) {
+        return { status: "snapshot_unavailable" };
+      }
+
+      intent = await saveInitialSyncSnapshot(context.namespace.initialSyncKey, localResult.state);
       if (!isOperationContextActive(context) || isHydratingRef.current) {
         return { status: "blocked" };
       }
