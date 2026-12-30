@@ -43,7 +43,7 @@ export function VanishingExercise({task, result, onAnswer}: {task: Task; result?
     <h2 ref={heading} tabIndex={-1} className="section-title mb-2">Porovnejte, co jste řekli</h2>
     <blockquote className="verse-quote">{task.verse.text}</blockquote>
     {!locked && <div className="mt-5 flex flex-wrap justify-end gap-2">
-      <button type="button" className="action outline" onClick={() => { setStep(0); setView('recite'); setInput(''); }}><RotateCcw size={17}/> Zkusit znovu</button>
+      <button type="button" className="action outline" onClick={() => onAnswer(0)}>Ještě to neumím</button>
       <button type="button" className="action primary" onClick={() => onAnswer(100)}><Check size={17}/> Zvládl/a jsem to</button>
     </div>}
   </>;
@@ -63,12 +63,9 @@ export function VanishingExercise({task, result, onAnswer}: {task: Task; result?
       <h2 ref={heading} tabIndex={-1} className="section-title">Řekněte celý verš zpaměti</h2>
       <p className="muted text-sm mt-2">Máte tolik času, kolik potřebujete. Až verš odříkáte, zobrazte si ho pro kontrolu.</p>
     </div>
-    <div className="mt-5 flex flex-wrap justify-between gap-2">
-      <button type="button" className="action outline" onClick={() => onAnswer(0)}>Ještě to neumím</button>
-      <div className="flex flex-wrap justify-end gap-2">
-        <button type="button" className="action outline" onClick={() => setView('write')}><PencilLine size={17}/> Raději napsat</button>
-        <button type="button" className="action primary" onClick={() => setView('reveal')}><Eye size={17}/> Ukázat verš</button>
-      </div>
+    <div className="mt-5 flex flex-wrap justify-end gap-2">
+      <button type="button" className="action outline" onClick={() => setView('write')}><PencilLine size={17}/> Raději napsat</button>
+      <button type="button" className="action primary" onClick={() => setView('reveal')}><Eye size={17}/> Ukázat verš</button>
     </div>
   </>;
 }
