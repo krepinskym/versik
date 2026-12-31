@@ -18,8 +18,9 @@
 .verse-card[data-mastery] { border-inline-start: 4px solid var(--mastery-fill); }
 .verse-card[data-mastery]:hover { border-inline-start-color: var(--mastery-fill); }
 .verse-card .verse-detail-link:hover h3 { text-decoration: underline; text-underline-offset: .2em; }
+.verse-card-actions .action { min-height: 44px; flex: 1 0 auto; }
 .icon-button.verse-speech { width: 44px; height: 44px; border-radius: .85rem; }
-.icon-button.verse-speech[aria-pressed="true"] { background: var(--mastery-bg, var(--accent-soft)); color: var(--mastery-ink, var(--study-accent)); outline: 2px solid var(--mastery-fill, var(--study-accent)); }
+.verse-speech:is(.action, .icon-button)[aria-pressed="true"] { background: var(--mastery-bg, var(--accent-soft)); color: var(--mastery-ink, var(--study-accent)); outline: 2px solid var(--mastery-fill, var(--study-accent)); }
 .detail-numbers.mastery-detail-numbers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (prefers-reduced-motion: reduce) {
   .mastery-progress.progress-track > span { transition: none; }

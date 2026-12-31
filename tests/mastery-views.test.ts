@@ -21,11 +21,18 @@ describe('zobrazení zvládnutí veršů', () => {
     expect(html).toContain('aria-valuemax="2"');
   });
 
-  it('knihovna zobrazí 5 → 1, správnou úroveň karty a tlačítko čtení u každého verše', () => {
+  it('knihovna zobrazí 5 → 1 a nabídne samostatné akce detailu, poslechu a procvičování', () => {
     const html = renderToStaticMarkup(createElement(MemoryRouter, {initialEntries: ['/verze']}, createElement(Library)));
     expect([...html.matchAll(/<section[^>]+data-mastery="(\d)"/g)].map(([, level]) => Number(level))).toEqual([5, 4, 3, 2, 1]);
-    expect(html).toMatch(/<article[^>]+data-mastery="5"[^>]*>[\s\S]*?aria-label="Předčítání: Žalm 23:1"/);
-    expect(html).toMatch(/<article[^>]+data-mastery="1"[^>]*>[\s\S]*?aria-label="Předčítání: Jan 3:16"/);
+    const cards = [...html.matchAll(/<article[^>]+data-mastery="(\d)"[^>]*>([\s\S]*?)<\/article>/g)];
+    expect(cards.map(([, level]) => level)).toEqual(['5', '1']);
+    for (const [i, verse] of [...data.verses].reverse().entries()) {
+      const [, , card] = cards[i];
+      expect(card).toContain(`href="/verze?detail=${verse.id}"`);
+      expect(card).toContain(`aria-label="Procvičovat: ${verse.reference}" href="/procvicovani?vers=${verse.id}&amp;start=1"`);
+      expect(card).toContain(`aria-label="Poslechnout: ${verse.reference}" aria-pressed="false"`);
+      expect(card).not.toMatch(/<a\b[^>]*>(?:(?!<\/a>).)*<button\b/s);
+    }
     expect(html.match(/V této úrovni zatím nejsou žádné verše\./g)).toHaveLength(3);
   });
 
