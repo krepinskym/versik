@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { emptySnapshot, eventSchema, mastery, metrics, project, type Event, type Verse } from '../src/lib/versik';
 import { lessonTasks, makeTask, normalize, recallScore, vanishingSteps, words } from '../src/lib/exercises';
 import { backupExport, csvExport, jsonExport, readTransfer } from '../src/lib/transfer';
+import { masteryGroups } from '../src/lib/masteryLevels';
 
 const at = '2026-09-15T10:00:00.000Z';
 const verse: Verse = { id:'v1', reference:'Žalm 1,1', text:'Jedno slovo následuje druhé.', translation:'ČEP', category:'Obecné', createdAt:at, lastPracticedAt:null, correctCount:0, mistakesCount:0 };
@@ -10,6 +11,18 @@ function answer(id: number, score: number, time = at, day = '2026-09-15', freePr
 }
 
 describe('pokrok a synchronizace', () => {
+  it('spojuje počty a členství úrovní po přidání, procvičení a smazání', () => {
+    const save = eventSchema.parse({...answer(1, 0), kind:'save', payload:{verses:[verse]}});
+    const added = project(emptySnapshot(), [save]);
+    const groups = masteryGroups(added.verses);
+    expect(groups.map(g => g.level)).toEqual([1, 2, 3, 4, 5]);
+    expect(groups.map(g => g.verses.length)).toEqual([1, 0, 0, 0, 0]);
+    const practiced = project(added, [answer(2, 100), answer(3, 100)]);
+    expect(masteryGroups(practiced.verses).map(g => g.verses.map(v => v.id))).toEqual([[], [verse.id], [], [], []]);
+    const del = eventSchema.parse({...answer(4, 0), kind:'delete', payload:{id:verse.id}});
+    expect(masteryGroups(project(practiced, [del]).verses).every(g => g.verses.length === 0)).toBe(true);
+  });
+
   it('nezapočítá stejnou odpověď dvakrát a sloučí nezávislé odpovědi', () => {
     const base = {...emptySnapshot(), verses:[verse]};
     const a = answer(1,100), b = answer(2,100,'2026-09-15T10:01:00.000Z');
