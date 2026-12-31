@@ -9,7 +9,7 @@ export function VanishingExercise({task, result, onAnswer}: {task: Task; result?
   const heading = useRef<HTMLHeadingElement>(null);
   const locked = result !== undefined;
   const list = words(task.verse.text);
-  const steps = vanishingSteps(list.length);
+  const steps = vanishingSteps(list.length, task.retryCount ?? 0);
   const hidden = steps[step];
   const fullyHidden = hidden === list.length;
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { emptySnapshot, eventSchema, mastery, metrics, project, type Event, type Verse } from '../src/lib/versik';
-import { lessonTasks, makeTask, normalize, recallScore, vanishingSteps } from '../src/lib/exercises';
+import { lessonTasks, makeTask, normalize, recallScore, vanishingSteps, words } from '../src/lib/exercises';
 import { backupExport, csvExport, jsonExport, readTransfer } from '../src/lib/transfer';
 
 const at = '2026-09-15T10:00:00.000Z';
@@ -70,6 +70,15 @@ describe('procvičování', () => {
     const correct = task.blankOptions.filter(w => normalize(w) === 'pokoj');
     expect(correct).toHaveLength(task.gaps.length);
     expect(task.blankOptions.length - correct.length).toBe(4);
+  });
+  it('opakování je jednodušší a nabídne méně slov nebo pomalejší mizení', () => {
+    const long = {...verse, text:'Jedno slovo následuje druhé a potom přichází další krásné slovo pokoje pro každý den.'};
+    const original = makeTask(long, 'blanks', [long], 0);
+    const retry = makeTask(long, 'blanks', [long], 1);
+    const last = makeTask(long, 'blanks', [long], 2);
+    expect(retry.gaps.length).toBeLessThanOrEqual(original.gaps.length);
+    expect(last.gaps.length).toBeLessThanOrEqual(retry.gaps.length);
+    expect(vanishingSteps(words(long.text).length, 1).length).toBeGreaterThan(vanishingSteps(words(long.text).length, 0).length);
   });
   it('v mizícím verši postupně skryje přibližně pětinu slov, až zmizí celý text', () => {
     expect(vanishingSteps(10)).toEqual([0,2,4,6,8,10]);

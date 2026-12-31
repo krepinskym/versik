@@ -7,8 +7,13 @@ export function shuffle<T>(items: T[]) {
   for (let i = result.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [result[i], result[j]] = [result[j], result[i]]; }
   return result;
 }
-export function vanishingSteps(wordCount: number) {
-  return [...new Set(Array.from({length: 6}, (_, step) => Math.round(wordCount * step / 5)))];
+export function vanishingSteps(wordCount: number, retryCount = 0) {
+  const fractions = retryCount === 1
+    ? [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1]
+    : retryCount >= 2
+      ? [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1]
+      : [0, 0.2, 0.4, 0.6, 0.8, 1];
+  return [...new Set(fractions.map(fraction => Math.round(wordCount * fraction)))];
 }
 export function recallScore(expected: string, input: string) {
   const a = normalize(expected).split(' ').filter(Boolean), b = normalize(input).split(' ').filter(Boolean);
@@ -22,12 +27,14 @@ export const blankWord = (word: string) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}
 export const blankKey = (word: string) => normalize(word) || word;
 const spareWords = ['radost', 'pokoj', 'naděje', 'víra', 'milost', 'světlo', 'cesta', 'srdce', 'pravda', 'píseň', 'slovo', 'země', 'noc', 'dnes', 'ráno', 'hlas'];
 
-export type Task = { id: string; verse: Verse; mode: Mode; bank: number[]; gaps: number[]; blankOptions: string[]; options: string[]; prompt: string; solution: string; retry?: boolean };
-export function makeTask(v: Verse, mode: Mode, library: Verse[]): Task {
+export type Task = { id: string; verse: Verse; mode: Mode; bank: number[]; gaps: number[]; blankOptions: string[]; options: string[]; prompt: string; solution: string; retry?: boolean; retryCount?: number };
+export function makeTask(v: Verse, mode: Mode, library: Verse[], retryCount = 0): Task {
   const list = words(v.text), level = mastery(v), natural = list.map((_, i) => i);
+  const difficulty = Math.min(2, Math.max(0, retryCount));
   let bank = shuffle(natural);
   if (bank.length > 1 && bank.every((n, i) => list[n] === list[i])) bank = [...bank.slice(1), bank[0]];
-  const missing = Math.max(1, Math.ceil(list.length * [0.15, 0.24, 0.36, 0.48, 0.6][level - 1]));
+  const baseMissing = Math.ceil(list.length * [0.15, 0.24, 0.36, 0.48, 0.6][level - 1]);
+  const missing = Math.max(1, Math.min(list.length, Math.ceil(baseMissing * [1, 0.58, 0.34][difficulty])));
   const start = Math.floor(Math.random() * (list.length - missing + 1));
   const gaps = (level >= 4 ? natural.slice(start, start + missing) : shuffle(natural).slice(0, missing)).sort((a,b) => a-b);
   let blankOptions: string[] = [];
@@ -35,7 +42,8 @@ export function makeTask(v: Verse, mode: Mode, library: Verse[]): Task {
     const correct = gaps.map(i => blankWord(list[i]));
     const used = new Set(correct.map(blankKey));
     const extras: string[] = [];
-    const limit = level < 3 ? 2 : level === 3 ? 3 : 4;
+    const baseLimit = level < 3 ? 2 : level === 3 ? 3 : 4;
+    const limit = Math.max(1, baseLimit - difficulty);
     const nearby = shuffle(library.filter(x => x.id !== v.id)).slice(0, 8).flatMap(x => words(x.text));
     const add = (token: string) => {
       const candidate = blankWord(token);
@@ -62,8 +70,9 @@ export function makeTask(v: Verse, mode: Mode, library: Verse[]): Task {
     distractors = [list.slice(0, split).join(' '), ...library.filter(x => x.id !== v.id).map(x => words(x.text).slice(-Math.max(1, list.length - split)).join(' ')), 'Víra a pokoj', 'Radost a naděje', 'Moudrost a milost', 'Světlo a láska'];
   }
   const unique = new Map([[normalize(solution), solution]]);
-  for (const option of shuffle(distractors)) if (option && !unique.has(normalize(option)) && unique.size < 4) unique.set(normalize(option), option);
-  return { id: crypto.randomUUID(), verse: v, mode, bank, gaps, blankOptions, prompt, solution, options: shuffle([...unique.values()]) };
+  const optionLimit = Math.max(2, 4 - difficulty);
+  for (const option of shuffle(distractors)) if (option && !unique.has(normalize(option)) && unique.size < optionLimit) unique.set(normalize(option), option);
+  return { id: crypto.randomUUID(), verse: v, mode, bank, gaps, blankOptions, prompt, solution, options: shuffle([...unique.values()]), retryCount: difficulty };
 }
 export function lessonTasks(library: Verse[], mode?: Mode, target?: string) {
   const pool = recommendations(target ? library.filter(v => v.id === target) : library).slice(0, 5);
