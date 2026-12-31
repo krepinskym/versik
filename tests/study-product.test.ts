@@ -5,8 +5,8 @@ import { backupExport, csvExport, jsonExport, readTransfer } from '../src/lib/tr
 
 const at = '2026-09-15T10:00:00.000Z';
 const verse: Verse = { id:'v1', reference:'Žalm 1,1', text:'Jedno slovo následuje druhé.', translation:'ČEP', category:'Obecné', createdAt:at, lastPracticedAt:null, correctCount:0, mistakesCount:0 };
-function answer(id: number, score: number, time = at, day = '2026-09-15'): Event {
-  return eventSchema.parse({kind:'answer', id:`10000000-0000-4000-8000-${String(id).padStart(12,'0')}`, occurred_at:time, payload:{mode:'order', verseId:verse.id, score, day, lesson:'l1'}});
+function answer(id: number, score: number, time = at, day = '2026-09-15', freePractice = false): Event {
+  return eventSchema.parse({kind:'answer', id:`10000000-0000-4000-8000-${String(id).padStart(12,'0')}`, occurred_at:time, payload:{mode:'order', verseId:verse.id, score, day, lesson:'l1', ...(freePractice ? {freePractice:true} : {})}});
 }
 
 describe('pokrok a synchronizace', () => {
@@ -45,6 +45,16 @@ describe('pokrok a synchronizace', () => {
     expect(result.hearts).toBe(1);
     expect(result.heartProgress).toBe(3);
     expect(result.xp).toBe(0);
+  });
+  it('doplňovací aktivita nepřidá XP, statistické cvičení ani zvládnutí a neodebírá srdíčka', () => {
+    const base = {...emptySnapshot(), verses:[verse], prior:{...emptySnapshot().prior, hearts:0, heartPracticeCorrect:4}};
+    const state = project(base, [answer(1, 0, at, '2026-09-15', true), answer(2, 100, '2026-09-15T10:01:00Z', '2026-09-15', true)]);
+    const result = metrics(state, Date.parse('2026-09-15T10:02:00Z'));
+    expect(result.hearts).toBe(1);
+    expect(result.heartProgress).toBe(0);
+    expect(result.xp).toBe(0);
+    expect(result.exercises).toBe(0);
+    expect(state.verses[0].correctCount).toBe(0);
   });
 });
 

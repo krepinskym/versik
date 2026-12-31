@@ -48,7 +48,7 @@ export function project(base: Snapshot, events: Event[]): Snapshot {
     else if (!history.has(e.id)) {
       history.set(e.id, { ...e.payload, id: e.id, at: e.occurred_at });
       const v = library.get(e.payload.verseId);
-      if (v) library.set(v.id, { ...v, correctCount: v.correctCount + Number(e.payload.score === 100), mistakesCount: v.mistakesCount + Number(e.payload.score !== 100), lastPracticedAt: e.occurred_at });
+      if (v && !e.payload.freePractice) library.set(v.id, { ...v, correctCount: v.correctCount + Number(e.payload.score === 100), mistakesCount: v.mistakesCount + Number(e.payload.score !== 100), lastPracticedAt: e.occurred_at });
     }
   }
   return { verses: [...library.values()], answers: [...history.values()], settings, prior };
@@ -71,6 +71,7 @@ export function metrics(s: Snapshot, now: number) {
     refill(t);
     if (!good && hearts && !a.freePractice) { hearts--; if (!next) next = t + interval; }
     if (good && hearts < 5) { heartProgress++; if (heartProgress >= 5) { hearts++; heartProgress = 0; if (hearts === 5) next = 0; } }
+    if (a.freePractice) continue;
     xp += good ? 10 : 0;
     const d = days[a.day] ??= { xp: 0, exercises: 0, correct: 0, mistakes: 0 };
     d.exercises++; d.xp += good ? 10 : 0; d.correct += Number(good); d.mistakes += Number(!good);
