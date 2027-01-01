@@ -23,10 +23,13 @@ export async function readStudyCache(key: string) {
     request.onerror = () => reject(request.error);
   }); } finally { db.close(); }
 }
-export async function mergeStudyCache(key: string, base: Snapshot, remote: Event[]) {
+export async function mergeStudyCache(key: string, base: Snapshot, remote: Event[], signal?: AbortSignal) {
   const db = await open();
   try { return await new Promise<StudyCache>((resolve, reject) => {
+    signal?.throwIfAborted();
     const transaction = db.transaction('accounts', 'readwrite');
+    const abort = () => { try { transaction.abort(); } catch { /* Already committed. */ } };
+    signal?.addEventListener('abort', abort, { once: true });
     const store = transaction.objectStore('accounts');
     let next: StudyCache;
     const request = store.get(key);
@@ -35,7 +38,7 @@ export async function mergeStudyCache(key: string, base: Snapshot, remote: Event
       next = { base, remote: [...new Map([...existing.remote, ...remote].map(e => [e.id, e])).values()], initialized: true };
       store.put(next, key);
     };
-    transaction.oncomplete = () => resolve(next);
-    transaction.onabort = () => reject(transaction.error);
+    transaction.oncomplete = () => { signal?.removeEventListener('abort', abort); resolve(next); };
+    transaction.onabort = () => { signal?.removeEventListener('abort', abort); reject(transaction.error ?? signal?.reason); };
   }); } finally { db.close(); }
 }

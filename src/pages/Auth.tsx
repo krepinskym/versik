@@ -4,6 +4,7 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
 import { useSession } from '@/context/StudyContext';
 import { StudyArt } from '@/components/StudyArt';
+import { registerStudyAccount } from '@/services/studyRegistration';
 import { toast } from 'sonner';
 
 const redirect = (path: string) => new URL(path, window.location.origin).href;
@@ -43,9 +44,9 @@ export function Login() {
         if (error) throw error;
         setSuccess('Pokud účet existuje, přijde vám e-mail s odkazem pro obnovu hesla.');
       } else if (view === 'sign_up') {
-        const {data, error} = await supabase.auth.signUp({email, password, options: {emailRedirectTo: redirect('/auth/callback')}});
+        const {data, error} = await registerStudyAccount(email, password, redirect('/auth/callback'));
         if (error) throw error;
-        setSuccess(data.session ? 'Účet byl vytvořen.' : 'Potvrďte svůj e-mail odkazem, který jsme vám poslali.');
+        setSuccess(data.session ? 'Účet byl vytvořen.' : 'Potvrďte svůj e-mail. Odkaz otevřete ve stejném prohlížeči, aby se přenesla vaše knihovna.');
       } else {
         const {error} = await supabase.auth.signInWithPassword({email, password});
         if (error) throw error;
@@ -87,7 +88,7 @@ export function AuthCallback() {
 }
 
 export function Recovery() {
-  const {session, loading, finishRecovery} = useSession();
+  const {session, loading, signOut} = useSession();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   if (loading) return <main className="loading-page">Ověřujeme odkaz…</main>;
@@ -95,8 +96,8 @@ export function Recovery() {
     e.preventDefault(); const password = String(new FormData(e.currentTarget).get('password')); setBusy(true);
     const {error} = await supabase.auth.updateUser({password});
     if (error) { toast.error(errorMessage(error.message)); setBusy(false); return; }
-    const {error: signOutError} = await supabase.auth.signOut({scope: 'local'}); finishRecovery();
-    toast.success('Heslo bylo změněno. Přihlaste se novým heslem.');
-    navigate(signOutError ? '/' : '/prihlaseni', {replace: true});
+    const signedOut = await signOut();
+    toast.success('Heslo bylo změněno.');
+    navigate(signedOut ? '/prihlaseni' : '/', {replace: true});
   }}><label>Nové heslo<input className="field mt-1" type="password" name="password" required minLength={6} autoComplete="new-password"/></label><button className="action primary" disabled={busy}>{busy ? 'Ukládání…' : 'Změnit heslo'}</button></form> : <p className="muted mt-3">Odkaz není platný. <Link className="text-link" to="/prihlaseni">Vyžádejte si nový při přihlášení.</Link></p>}</AuthFrame>;
 }
