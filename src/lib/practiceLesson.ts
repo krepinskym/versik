@@ -9,7 +9,7 @@ export type Lesson = {
   tasks: Task[];
   index: number;
   results: number[];
-  statuses: Record<string, 'waiting' | 'success' | 'failed'>;
+  taskStatuses: Partial<Record<Task['id'], 'waiting' | 'success' | 'failed'>>;
 };
 
 export function readPracticeRoute(params: URLSearchParams): {source: PracticeSource; autoStart: boolean} {
@@ -21,5 +21,15 @@ export function readPracticeRoute(params: URLSearchParams): {source: PracticeSou
 
 export function createPracticeLesson(verses: Verse[], source: PracticeSource): Lesson | null {
   const tasks = source.kind === 'refill' ? lessonTasks(verses) : lessonTasks(verses, source.mode, source.target);
-  return tasks.length ? {id: crypto.randomUUID(), source, tasks, index: 0, results: [], statuses: {}} : null;
+  return tasks.length ? {id: crypto.randomUUID(), source, tasks, index: 0, results: [], taskStatuses: {}} : null;
+}
+
+export function recordLessonResult(lesson: Lesson, score: number, retryTask: Task | null): Lesson {
+  const {id} = lesson.tasks[lesson.index];
+  return {
+    ...lesson,
+    tasks: retryTask ? [...lesson.tasks, retryTask] : lesson.tasks,
+    results: [...lesson.results, score],
+    taskStatuses: {...lesson.taskStatuses, [id]: score === 100 ? 'success' : retryTask ? 'waiting' : 'failed'},
+  };
 }

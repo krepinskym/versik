@@ -6,7 +6,7 @@ import { answerDay, useStudy } from '@/context/StudyContext';
 import { VanishingExercise } from '@/components/VanishingExercise';
 import { HeartStatus } from '@/components/HeartStatus';
 import { blankKey, blankWord, makeTask, words, type Task } from '@/lib/exercises';
-import { createPracticeLesson, heartRefillPath, readPracticeRoute, type Lesson } from '@/lib/practiceLesson';
+import { createPracticeLesson, heartRefillPath, readPracticeRoute, recordLessonResult, type Lesson } from '@/lib/practiceLesson';
 import { modeNames, modes, type Mode } from '@/lib/versik';
 
 const icons = [Layers3, PencilLine, CircleHelp, Sparkles];
@@ -49,7 +49,7 @@ function PracticeFlow({params}: {params: URLSearchParams}) {
   const done = Boolean(lesson && !task);
   if (endedReason === 'hearts' && lesson) return <section className="panel centered-empty practice-result hearts-ended"><span className="tile tone-red"><Heart size={40} fill="currentColor"/></span><p className="eyebrow text-accent">LEKCE UKONČENA</p><h1 className="page-title">Došla ti srdíčka</h1><p className="muted">Běžná lekce se ukončila, aby tě chyba netlačila do další úlohy. Tvůj dosavadní výsledek zůstává uložený.</p><div className="detail-numbers"><span><strong>{lesson.results.filter(s => s === 100).length}/{lesson.results.length}</strong> Správně</span><span><strong>+{earned}</strong> XP</span><span><strong>0/5</strong> Srdíčka</span></div><div className="flex flex-wrap justify-center gap-2"><Link className="action primary" to={heartRefillPath} replace><Sparkles size={18}/> Doplnit srdíčka procvičováním</Link>{individual ? <Link className="action outline" to="/verze" replace>Zpět do knihovny</Link> : <button className="action outline" onClick={() => setLesson(null)}>Zpět do procvičování</button>}</div></section>;
   if (done && lesson) return <section className="panel centered-empty practice-result"><span className="tile tone-yellow"><Trophy size={40}/></span><p className="eyebrow text-accent">LEKCE DOKONČENA</p><h1 className="page-title">Skvělá práce!</h1><p className="muted">Každá chvíle s veršem se počítá.</p><div className="detail-numbers"><span><strong>+{earned}</strong> XP</span><span><strong>{lesson.results.filter(s => s === 100).length}/{lesson.results.length}</strong> Správně</span><span><strong>{Math.round(lesson.results.reduce((a, b) => a + b, 0) / lesson.results.length)} %</strong> Průměrné skóre</span></div><div className="flex flex-wrap justify-center gap-2">{individual ? <Link className="action primary" to="/verze" replace>Zpět do knihovny <ArrowRight size={18}/></Link> : <><button className="action outline" onClick={exitLesson}>{freePractice ? 'Zpět do procvičování' : 'Další lekce'}</button><Link className="action primary" to="/" replace={freePractice}>Zpět domů <ArrowRight size={18}/></Link></>}</div></section>;
-  if (lesson && task) return <div className="lesson-page"><div className="lesson-top"><HeartStatus hearts={stats.hearts} progress={stats.heartProgress} next={stats.next}/><button className="icon-button" aria-label="Ukončit lekci" onClick={() => setConfirmExit(v => !v)}><X size={23}/></button>{freePractice ? <span className="pill tone-purple"><Sparkles size={15}/> Doplňování srdíček</span> : <span className="pill tone-yellow"><Zap size={15}/>{earned} XP</span>}</div><LessonProgress tasks={lesson.tasks} activeIndex={lesson.index} results={lesson.results} statuses={lesson.statuses}/>
+  if (lesson && task) return <div className="lesson-page"><div className="lesson-top"><HeartStatus hearts={stats.hearts} progress={stats.heartProgress} next={stats.next}/><button className="icon-button" aria-label="Ukončit lekci" onClick={() => setConfirmExit(v => !v)}><X size={23}/></button>{freePractice ? <span className="pill tone-purple"><Sparkles size={15}/> Doplňování srdíček</span> : <span className="pill tone-yellow"><Zap size={15}/>{earned} XP</span>}</div><LessonProgress lesson={lesson}/>
     {confirmExit && <div className="panel exit-panel"><p>Ukončit lekci? Už zodpovězené úlohy zůstanou uložené.</p><button className="action outline" onClick={() => setConfirmExit(false)}>Pokračovat</button>{individual ? <Link className="action danger" to="/verze" replace>Ukončit a vrátit se do knihovny</Link> : <button className="action danger" onClick={exitLesson}>Ukončit</button>}</div>}
     <Exercise key={task.id} task={task} step={lesson.index + 1} total={lesson.tasks.length} result={result} freePractice={freePractice} onAnswer={score => {
       if (locked.current === task.id || result !== undefined) return;
@@ -61,13 +61,11 @@ function PracticeFlow({params}: {params: URLSearchParams}) {
       if (!freePractice && score !== 100 && stats.hearts === 1) toast.info('Došla ti srdíčka? Nevadí! Procvičuj své verše a získej nová.');
       const retryCount = task.retryCount ?? 0;
       const shouldRetry = score < 100 && retryCount < 2 && (lesson.source.kind === 'refill' || !lesson.source.target);
-      const nextStatus = score === 100 ? 'success' : shouldRetry ? 'waiting' : 'failed';
       const retryTask = shouldRetry
         ? { ...makeTask(task.verse, repeatMode(task.mode, retryCount + 1), data.verses, retryCount + 1), retry: true, retryCount: retryCount + 1 }
         : null;
-      const statuses = { ...lesson.statuses, [task.verse.id]: nextStatus as 'waiting' | 'success' | 'failed' };
       const ending = !freePractice && score !== 100 && stats.hearts === 1;
-      setLesson({ ...lesson, tasks: retryTask ? [...lesson.tasks, retryTask] : lesson.tasks, results: [...lesson.results, score], statuses });
+      setLesson(recordLessonResult(lesson, score, retryTask));
       if (ending) setEndedReason('hearts');
     }} onNext={() => setLesson(l => l && l.index === lesson.index ? {...l,index:l.index + 1} : l)}/></div>;
   const targetVerse = data.verses.find(v => v.id === target);
@@ -75,12 +73,12 @@ function PracticeFlow({params}: {params: URLSearchParams}) {
     {!data.verses.length || (target && !targetVerse) ? <section className="panel centered-empty"><span className="tile tone-purple"><BookOpen size={28}/></span><h2>{target && data.verses.length ? 'Verš už není v knihovně' : 'Nejdřív si přidejte verš'}</h2><p className="muted">Procvičování pracuje jen s vašimi vlastními verši.</p><Link className="action primary mt-3" to={data.verses.length ? '/verze' : '/verze?novy=1'}>{!data.verses.length && <Plus size={18}/>} {data.verses.length ? 'Moje verše' : 'Přidat první verš'}</Link></section> : stats.hearts === 0 ? <section className="panel hearts-empty"><HeartStatus hearts={stats.hearts} progress={stats.heartProgress} next={stats.next}/><h2>Došla ti srdíčka?</h2><p className="muted">Nevadí! Procvičuj své verše bez srdíček a získej nová.</p><div className="flex flex-wrap gap-2 mt-3"><Link className="action primary" to={heartRefillPath} replace><Sparkles size={18}/> Získat srdíčka procvičováním</Link>{target && <Link className="action outline" to="/verze" replace>Zpět do knihovny</Link>}</div></section> : <><section className="hero practice-hero"><div><span className="hero-tag"><Sparkles size={15}/> VAŠE DALŠÍ LEKCE</span><h2>{chosen ? modeNames[chosen] : 'Rychlá lekce'}</h2><p>{chosen ? hints[modes.indexOf(chosen)] : 'Krátký mix úloh s verši, které právě potřebujete zopakovat.'}</p><button className="action hero-action" onClick={() => start(chosen)}><Zap size={18}/> Začít lekci <ArrowRight size={18}/></button></div></section><h2 className="section-title mt-7 mb-3">Vyberte si režim</h2><div className="mode-mini-grid">{modes.map((m,i) => {const Icon = icons[i];return <button key={m} className="panel mode-select" onClick={() => start(m)}><span className={`tile tone-${['purple','blue','orange','green'][i]}`}><Icon size={22}/></span><span><strong>{modeNames[m]}</strong><small>{hints[i]}</small></span><ArrowRight size={18} className="ml-auto shrink-0"/></button>;})}</div></>}
   </div>;
 }
-function LessonProgress({tasks, activeIndex, results, statuses}: {tasks: Task[]; activeIndex: number; results: Array<number | undefined>; statuses: Lesson['statuses']}) {
+function LessonProgress({lesson: {tasks, index: activeIndex, taskStatuses}}: {lesson: Lesson}) {
   return <div className="lesson-progress" aria-label={`Průběh lekce: úloha ${activeIndex + 1} z ${tasks.length}`}>
     {tasks.map((item, index) => {
-      const state = statuses[item.verse.id] ?? (results[index] !== undefined ? (results[index] === 100 ? 'success' : 'waiting') : 'pending');
+      const state = taskStatuses[item.id] ?? 'pending';
       const current = index === activeIndex;
-      return <span key={item.id} className={`lesson-step lesson-step-${current && state === 'pending' ? 'active' : state} ${current ? 'lesson-step-current' : ''}`} title={state === 'success' ? 'Splněno' : state === 'waiting' ? 'Čeká na opakování' : state === 'failed' ? 'Poslední pokus nevyšel' : current ? 'Aktuální úloha' : 'Nezpracováno'} aria-label={`${item.verse.reference}: ${state}`} />;
+      return <span key={item.id} className={`lesson-step lesson-step-${current && state === 'pending' ? 'active' : state} ${current ? 'lesson-step-current' : ''}`} title={state === 'success' ? 'Splněno' : state === 'waiting' ? 'Pokus nevyšel, přidáno opakování' : state === 'failed' ? 'Poslední pokus nevyšel' : current ? 'Aktuální úloha' : 'Nezpracováno'} aria-label={`${item.verse.reference}: ${state}`} />;
     })}
   </div>;
 }
