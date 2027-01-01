@@ -1,13 +1,14 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { BookOpen, ArrowLeft } from 'lucide-react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
 import { useSession } from '@/context/StudyContext';
 import { StudyArt } from '@/components/StudyArt';
 import { registerStudyAccount } from '@/services/studyRegistration';
+import { publicAuthCallbackUrl, publicPasswordResetUrl, authErrorFromLocation } from '@/services/authRedirect';
 import { toast } from 'sonner';
 
-const redirect = (path: string) => new URL(path, window.location.origin).href;
+const redirect = (path: string) => path === '/auth/callback' ? publicAuthCallbackUrl() : publicPasswordResetUrl();
 const errorMessage = (message: string) => {
   const lower = message.toLowerCase();
   if (lower.includes('invalid login credentials')) return 'E-mail nebo heslo nesouhlasí.';
@@ -79,12 +80,63 @@ function AuthFrame({title, children}: {title: string; children: ReactNode}) {
 
 export function AuthCallback() {
   const {session, loading, recovery} = useSession();
-  const {search} = useLocation();
-  const hasError = new URLSearchParams(`${search.slice(1)}&${window.location.hash.slice(1)}`).has('error');
-  if (loading) return <main className="loading-page">Ověřujeme odkaz…</main>;
+  const location = useLocation();
+  const [processing, setProcessing] = useState(true);
+  const [callbackError, setCallbackError] = useState<{code: string; description: string} | null>(null);
+  const [resendEmail, setResendEmail] = useState('');
+  const [resending, setResending] = useState(false);
+  const [resent, setResent] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const error = authErrorFromLocation(window.location);
+    const code = new URLSearchParams(window.location.search).get('code');
+    const marker = code ? `versik:auth-callback:${code}` : null;
+    const exchange = async () => {
+      try {
+        if (error) {
+          if (active) setCallbackError(error);
+          return;
+        }
+        if (code && !sessionStorage.getItem(marker!)) {
+          const result = await supabase.auth.exchangeCodeForSession(code);
+          if (result.error) throw result.error;
+          sessionStorage.setItem(marker, '1');
+          window.history.replaceState({}, document.title, '/auth/callback');
+        }
+        if (active) setCallbackError(null);
+      } catch (caught) {
+        if (active) setCallbackError({code: 'callback_failed', description: caught instanceof Error ? caught.message : ''});
+      } finally {
+        if (active) setProcessing(false);
+      }
+    };
+    void exchange();
+    return () => { active = false; };
+  }, [location.search, session]);
+
+  const resend = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setResending(true); setResent(false);
+    const {error} = await supabase.auth.resend({type: 'signup', email: resendEmail.trim(), options: {emailRedirectTo: publicAuthCallbackUrl()}});
+    if (error) setCallbackError({code: error.code ?? 'resend_failed', description: error.message});
+    else setResent(true);
+    setResending(false);
+  };
+
+  if (processing || loading) return <main className="loading-page">Ověřujeme potvrzovací odkaz…</main>;
   if (recovery) return <Navigate to="/obnovit-heslo" replace/>;
-  if (session && !hasError) return <Navigate to="/" replace/>;
-  return <AuthFrame title="Odkaz se nepodařilo ověřit"><p className="muted">Platnost odkazu možná vypršela nebo již byl použit.</p><Link to="/prihlaseni" className="action primary mt-5">Přejít k přihlášení</Link></AuthFrame>;
+  if (session && !callbackError) return <Navigate to="/" replace/>;
+  const expired = callbackError?.code === 'otp_expired' || callbackError?.code === 'access_denied' || callbackError?.code === 'callback_failed';
+  return <AuthFrame title="Potvrzení e-mailu se nepodařilo dokončit">
+    <p className="muted">{expired ? 'Odkaz je neplatný, vypršel nebo už byl použit. Požádejte o nový potvrzovací e-mail.' : 'Potvrzovací odkaz se nepodařilo zpracovat.'}</p>
+    <form className="grid gap-3 mt-5" onSubmit={resend} aria-label="Nový potvrzovací e-mail">
+      <label>E-mail<input className="field mt-1" type="email" value={resendEmail} onChange={event => setResendEmail(event.target.value)} required autoComplete="email"/></label>
+      <button className="action primary" disabled={resending}>{resending ? 'Odesílání…' : 'Poslat nový potvrzovací e-mail'}</button>
+    </form>
+    {resent && <p className="auth-success mt-3" role="status">Nový potvrzovací e-mail byl odeslán. Použijte nejnovější odkaz.</p>}
+    <Link to="/prihlaseni" className="text-link inline-block mt-5">Zpět k přihlášení</Link>
+  </AuthFrame>;
 }
 
 export function Recovery() {

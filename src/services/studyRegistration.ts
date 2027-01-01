@@ -6,6 +6,7 @@ import { hashInitialSyncSecret } from '@/services/registration';
 const draftKey = (hash: string) => `versik:v3:registration:${hash}`;
 
 export async function registerStudyAccount(email: string, password: string, emailRedirectTo: string) {
+  if (new URL(emailRedirectTo).origin !== 'https://versik.vercel.app') throw new Error('Registrace musí používat produkční callback.');
   const snapshot = snapshotSchema.parse(readGuestStudy());
   const secret = Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2, '0')).join('');
   const hash = await hashInitialSyncSecret(`study:${secret}`);

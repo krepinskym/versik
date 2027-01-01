@@ -94,11 +94,11 @@ it('D, E, I: transfers the exact signup snapshot after reload, including all fou
     for (const mode of modes) study.commit({kind:'answer', payload:{verseId:first.id, mode, score:100, day:'2025-01-01', lesson:'test'}});
   });
   const expected = readGuestStudy();
-  await registerStudyAccount('a@example.com','secret1','https://example.com/auth/callback');
+  await registerStudyAccount('a@example.com','secret1','https://versik.vercel.app/auth/callback');
   const originalHash = api.signUp.mock.calls[0][0].options.data.study_signup_hash;
   intents.set(A, originalHash);
   act(() => { study.commit({kind:'delete', payload:{id:custom.id}}); });
-  await registerStudyAccount('a@example.com','secret1','https://example.com/auth/callback');
+  await registerStudyAccount('a@example.com','secret1','https://versik.vercel.app/auth/callback');
   expect(api.signUp.mock.calls[1][0].options.data.study_signup_hash).not.toBe(originalHash);
   guest.unmount();
   api.rpc.mockImplementationOnce(() => ({abortSignal: async () => ({ data: originalHash, error: null })}));
