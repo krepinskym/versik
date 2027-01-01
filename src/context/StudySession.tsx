@@ -2,27 +2,45 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
 
-const SessionContext = createContext<{
-  session: Session | null; loading: boolean; recovery: boolean; signal?: AbortSignal;
-  finishRecovery: () => void; signOut: () => Promise<boolean>;
-}>({ session: null, loading: true, recovery: false, finishRecovery: () => {}, signOut: async () => false });
+type SessionState = { session: Session | null; loading: boolean; recovery: boolean; signal?: AbortSignal };
+type SessionContextValue = SessionState & { finishRecovery: () => void; signOut: () => Promise<boolean> };
+const initialState: SessionState = { session: null, loading: true, recovery: false, signal: undefined };
+const SessionContext = createContext<SessionContextValue>({ ...initialState, finishRecovery: () => {}, signOut: async () => false });
 
 export function SessionProvider({children}: {children: ReactNode}) {
-  const [state, setState] = useState({session: null as Session | null, loading: true, recovery: false, signal: undefined as AbortSignal | undefined});
+  const [state, setState] = useState<SessionState>(initialState);
   const identity = useRef<{ session: Session; controller: AbortController } | null>(null);
   const signingOut = useRef(false);
 
   useEffect(() => {
-    const { data } = supabase.auth.onAuthStateChange((event, session) => {
-      if (signingOut.current) return;
+    let active = true;
+    let eventVersion = 0;
+    const applySession = (session: Session | null, recovery: boolean) => {
+      if (!active || signingOut.current) return;
       if (identity.current?.session.user.id !== session?.user.id) {
         identity.current?.controller.abort();
         identity.current = session ? { session, controller: new AbortController() } : null;
-      } else if (identity.current && session) identity.current.session = session;
-      const signal = identity.current?.controller.signal;
-      setState(s => ({session, signal, loading: false, recovery: Boolean(session && (s.recovery || event === 'PASSWORD_RECOVERY'))}));
+      } else if (identity.current && session) {
+        identity.current.session = session;
+      }
+      setState({session, signal: identity.current?.controller.signal, loading: false, recovery});
+    };
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      eventVersion += 1;
+      applySession(session, Boolean(session && event === 'PASSWORD_RECOVERY'));
     });
+
+    void supabase.auth.getSession().then(({data: result, error}) => {
+      if (!active || error) return;
+      // INITIAL_SESSION normally arrives through the listener. This fallback closes
+      // the refresh race when the listener and the first render finish out of order.
+      if (eventVersion === 0) applySession(result.session, false);
+    }).catch(() => {
+      if (active && eventVersion === 0) applySession(null, false);
+    });
+
     return () => {
+      active = false;
       identity.current?.controller.abort();
       identity.current = null;
       data.subscription.unsubscribe();
@@ -42,7 +60,9 @@ export function SessionProvider({children}: {children: ReactNode}) {
         setState({session: null, signal: undefined, loading: false, recovery: false});
         return true;
       }
-    } catch { /* Recheck the active identity after a failed sign-out. */ }
+    } catch {
+      // Re-read the active session below instead of leaving the app in a half-signed-out state.
+    }
     try {
       const {data, error} = await supabase.auth.getSession();
       const session = error ? null : data.session;
@@ -50,7 +70,9 @@ export function SessionProvider({children}: {children: ReactNode}) {
       setState({session, signal: identity.current?.controller.signal, loading: false, recovery: false});
     } catch {
       setState({session: null, signal: undefined, loading: false, recovery: false});
-    } finally { signingOut.current = false; }
+    } finally {
+      signingOut.current = false;
+    }
     return false;
   }, []);
 

@@ -8,34 +8,45 @@ export function guestBase() {
 }
 
 export function pendingStudyEvents(key: string): Event[] {
-  const events: Event[] = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const entry = localStorage.key(i);
-    if (!entry?.startsWith(`${key}event:`)) continue;
-    try {
-      const parsed = eventSchema.safeParse(JSON.parse(localStorage.getItem(entry) ?? 'null'));
-      if (parsed.success) events.push(parsed.data);
-    } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error;
+  try {
+    const events: Event[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const entry = localStorage.key(i);
+      if (!entry?.startsWith(`${key}event:`)) continue;
+      try {
+        const parsed = eventSchema.safeParse(JSON.parse(localStorage.getItem(entry) ?? 'null'));
+        if (parsed.success) events.push(parsed.data);
+      } catch {
+        // Ignore one malformed event without hiding the rest of the library.
+      }
     }
+    return events;
+  } catch {
+    return [];
   }
-  return events;
 }
 
 export function loadGuestStudy() {
   const key = studyKey();
-  const events = pendingStudyEvents(key);
-  const markerKey = `${key}base`;
-  let marker = localStorage.getItem(markerKey);
-  if (marker === null) {
-    // Existing guest libraries were built on an empty base. Keep their content unchanged.
-    marker = events.length ? 'empty' : 'catalog';
-    localStorage.setItem(markerKey, marker);
+  try {
+    const events = pendingStudyEvents(key);
+    const markerKey = `${key}base`;
+    const storedMarker = localStorage.getItem(markerKey);
+    const marker = storedMarker === 'empty' || storedMarker === 'catalog'
+      ? storedMarker
+      : events.length ? 'empty' : 'catalog';
+    if (storedMarker !== marker) localStorage.setItem(markerKey, marker);
+    return { base: marker === 'empty' ? emptySnapshot() : guestBase(), events };
+  } catch {
+    return { base: guestBase(), events: [] };
   }
-  return { base: marker === 'empty' ? emptySnapshot() : guestBase(), events };
 }
 
 export function readGuestStudy() {
   const { base, events } = loadGuestStudy();
-  return project(base, events);
+  try {
+    return project(base, events);
+  } catch {
+    return project(guestBase(), []);
+  }
 }

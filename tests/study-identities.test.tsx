@@ -7,8 +7,8 @@ import { guestBase, readGuestStudy, studyKey } from '@/services/guestStudy';
 import { registerStudyAccount } from '@/services/studyRegistration';
 import { emptySnapshot, mastery, modes, project, type Event, type Snapshot } from '@/lib/versik';
 
-const api = vi.hoisted(() => ({ signUp: vi.fn(), signOut: vi.fn(), subscribe: vi.fn(), rpc: vi.fn(), from: vi.fn(), readCache: vi.fn(), mergeCache: vi.fn() }));
-vi.mock('@/integrations/supabase/client', () => ({ supabase: {auth: { signUp: api.signUp, signOut: api.signOut, onAuthStateChange: api.subscribe }, rpc: api.rpc, from: api.from} }));
+const api = vi.hoisted(() => ({ signUp: vi.fn(), signOut: vi.fn(), getSession: vi.fn(), subscribe: vi.fn(), rpc: vi.fn(), from: vi.fn(), readCache: vi.fn(), mergeCache: vi.fn() }));
+vi.mock('@/integrations/supabase/client', () => ({ supabase: {auth: { signUp: api.signUp, signOut: api.signOut, getSession: api.getSession, onAuthStateChange: api.subscribe }, rpc: api.rpc, from: api.from} }));
 vi.mock('@/services/studyCache', async importOriginal => ({ ...await importOriginal<typeof import('@/services/studyCache')>(), readStudyCache: api.readCache, mergeStudyCache: api.mergeCache }));
 
 const A = '1ee00000-0000-4000-8000-000000000001';
@@ -42,6 +42,7 @@ beforeEach(() => {
   current = null; remote = new Map(); intents = new Map();
   upload = async () => ({error: null});
   api.subscribe.mockImplementation(callback => { authEvent = callback; callback('INITIAL_SESSION', current); return {data: {subscription: {unsubscribe: vi.fn()}}}; });
+  api.getSession.mockResolvedValue({data: {session: current}, error: null});
   api.signOut.mockImplementation(async () => { current = null; authEvent('SIGNED_OUT', null); return {error: null}; });
   api.signUp.mockResolvedValue({data: {session: null}, error: null});
   api.readCache.mockResolvedValue({base: emptySnapshot(), remote: [], initialized: false});
